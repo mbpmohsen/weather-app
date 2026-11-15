@@ -33,6 +33,14 @@
   --skeleton-b: #f7f9f1;
   --focus: #15616d;
   --chart-wet: rgba(21, 97, 109, 0.12);
+
+  /* US AQI bands: always shown with the number and a text label */
+  --aqi-good: var(--green-2);
+  --aqi-moderate: var(--gold);
+  --aqi-sensitive: var(--orange);
+  --aqi-unhealthy: var(--rose);
+  --aqi-very-unhealthy: #7b3fa0;
+  --aqi-hazardous: #7a1f2b;
   --chart-night: rgba(19, 35, 29, 0.06);
   --line-soft: rgba(31, 57, 48, 0.09);
   --shadow-soft: 0 8px 30px rgba(17, 42, 33, 0.07);
@@ -1915,6 +1923,156 @@ dd {
   font-weight: 600;
 }
 
+/* Air quality */
+.activity-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.aqi-good { --aqi: var(--aqi-good); }
+.aqi-moderate { --aqi: var(--aqi-moderate); }
+.aqi-sensitive { --aqi: var(--aqi-sensitive); }
+.aqi-unhealthy { --aqi: var(--aqi-unhealthy); }
+.aqi-very-unhealthy { --aqi: var(--aqi-very-unhealthy); }
+.aqi-hazardous { --aqi: var(--aqi-hazardous); }
+
+.air-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+  gap: var(--space-3) var(--space-5);
+  align-items: end;
+  padding: var(--space-5);
+  border: 1px solid var(--line);
+  border-left: 4px solid var(--aqi, var(--line));
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.air-card h2 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin: var(--space-1) 0;
+  font-size: var(--text-xl);
+  font-variant-numeric: tabular-nums;
+}
+
+.air-label {
+  padding: 2px var(--space-2);
+  border: 2px solid var(--aqi, var(--line));
+  border-radius: 999px;
+  font-size: var(--text-sm);
+}
+
+.air-headline {
+  margin: 0;
+  font-weight: 650;
+}
+
+.air-details,
+.air-advice {
+  margin: var(--space-1) 0 0;
+  color: var(--muted);
+}
+
+.air-advice {
+  color: var(--ink);
+}
+
+.air-timeline {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 2px;
+  height: 84px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.air-timeline li {
+  display: grid;
+  grid-template-rows: 1fr 16px;
+  align-items: end;
+  min-width: 0;
+}
+
+.air-bar {
+  border-radius: 2px 2px 0 0;
+  background: var(--aqi, var(--surface-strong));
+}
+
+.air-hour {
+  color: var(--muted);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  white-space: nowrap;
+}
+
+.air-more {
+  grid-column: 1 / -1;
+  border-top: 1px solid var(--line);
+  padding-top: var(--space-2);
+}
+
+.air-more summary {
+  display: flex;
+  align-items: center;
+  min-height: var(--tap);
+  cursor: pointer;
+  color: var(--blue);
+  font-weight: 700;
+}
+
+.air-more p {
+  margin: var(--space-2) 0 0;
+  max-width: 75ch;
+}
+
+.air-more table {
+  width: 100%;
+  max-width: 420px;
+  border-collapse: collapse;
+  font-size: var(--text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.air-more th,
+.air-more td {
+  padding: var(--space-1) var(--space-2);
+  text-align: right;
+}
+
+.air-more th:first-child {
+  text-align: left;
+}
+
+.air-more thead th {
+  border-bottom: 1px solid var(--line);
+  color: var(--muted);
+  font-weight: 600;
+}
+
+.daily-score .ds-air {
+  margin-top: 2px;
+  color: var(--danger-ink);
+  font-size: 0.625rem;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+@media (max-width: 760px) {
+  .air-card {
+    grid-template-columns: 1fr;
+    padding: var(--space-4);
+  }
+
+  .air-timeline {
+    height: 64px;
+  }
+}
+
 /* Dark mode: follows the system setting (useful before dawn or at camp) */
 @media (prefers-color-scheme: dark) {
   :root {
@@ -1946,6 +2104,8 @@ dd {
     --skeleton-b: #26372f;
     --focus: #8fd0da;
     --chart-wet: rgba(108, 188, 200, 0.16);
+    --aqi-very-unhealthy: #b98ad6;
+    --aqi-hazardous: #d0707e;
     --chart-night: rgba(0, 0, 0, 0.28);
     --shadow: 0 16px 50px rgba(0, 0, 0, 0.45);
     --shadow-soft: 0 8px 30px rgba(0, 0, 0, 0.3);

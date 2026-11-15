@@ -20,7 +20,9 @@ import {
   Tent,
   Umbrella,
   ExternalLink,
-  Layers
+  Layers,
+  Building2,
+  Wind
 } from "lucide-preact";
 import type { ComponentChildren } from "preact";
 import { lazy, Suspense } from "preact/compat";
@@ -33,7 +35,8 @@ import { buildModelComparisonUrl, compareModelsForDate, type ModelAgreement } fr
 import { explainForecast } from "../lib/explanationEngine";
 import { buildNowcast, withCoreVariables, type Nowcast } from "../lib/nowcast";
 import { buildForecastUrl, fetchOpenMeteoForecast, OpenMeteoError } from "../lib/openMeteoClient";
-import { scoreForecast, summarizeScores } from "../lib/scoringEngine";
+import { locationNow, scoreForecast, summarizeScores } from "../lib/scoringEngine";
+import { airOutlook, applyAirToDays, buildAirNow, buildAirQualityUrl, fetchAirQuality, mergeAirIntoForecast, type AirNow } from "../lib/airQuality";
 import type { ActivityMode, Coordinates, DateRangeSelection, ForecastRequest, OpenMeteoResponse, ScoredDay, VariableSelection, VariableScope } from "../lib/types";
 import {
   addRecentLocation,
@@ -66,6 +69,7 @@ const iconByMode = {
   trekking: Navigation,
   camping: Tent,
   fishing: Fish,
+  city: Building2,
   custom: SlidersHorizontal
 };
 
@@ -455,6 +459,73 @@ function formatReading(value: number | null, unit: string): string {
   return value === null ? "–" : `${Math.round(value)}${unit}`;
 }
 
+function AirCard({ air, full, outlook }: { air: AirNow; full: boolean; outlook: string | null }) {
+  const top = Math.max(150, ...air.hours.map((hour) => hour.aqi ?? 0));
+  const trendText = air.trend === "rising" ? "rising" : air.trend === "falling" ? "falling" : air.trend === "steady" ? "steady" : null;
+  return (
+    <section className={`air-card aqi-${air.category.level}`} aria-labelledby="air-heading">
+      <div className="air-main">
+        <p className="eyebrow">Air quality now</p>
+        <h2 id="air-heading">
+          <Wind size={22} aria-hidden="true" />
+          AQI {air.aqi}
+          <span className="air-label">{air.category.short}</span>
+        </h2>
+        <p className="air-headline">{air.headline}</p>
+        <p className="air-details">
+          {air.pm25 !== null ? `PM2.5 ${Math.round(air.pm25)} μg/m³${trendText ? `, ${trendText}` : ""}` : null}
+          {air.mainPollutant ? ` · Main pollutant ${air.mainPollutant}` : ""}
+        </p>
+        {full ? <p className="air-advice">{air.category.advice}</p> : null}
+      </div>
+      <ol className="air-timeline" aria-label={`Air quality over the next ${air.hours.length} hours`}>
+        {air.hours.map((hour, index) => (
+          <li key={`${hour.time}-${index}`} className={hour.level ? `aqi-${hour.level}` : ""}>
+            <span className="air-bar" style={{ height: `${Math.max(8, ((hour.aqi ?? 0) / top) * 100)}%` }} aria-hidden="true" />
+            <span className="air-hour" aria-hidden="true">
+              {index % 3 === 0 ? hour.time.slice(0, 2) : ""}
+            </span>
+            <span className="sr-only">
+              {hour.time}: AQI {hour.aqi ?? "unknown"}
+            </span>
+          </li>
+        ))}
+      </ol>
+      {full ? (
+        <details className="air-more">
+          <summary>Pollutants and outlook</summary>
+          {air.pollutants.length ? (
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">Pollutant</th>
+                  <th scope="col">Level</th>
+                  <th scope="col">AQI</th>
+                </tr>
+              </thead>
+              <tbody>
+                {air.pollutants.map((item) => (
+                  <tr key={item.key}>
+                    <th scope="row">{item.label}</th>
+                    <td>
+                      {Math.round((item.value ?? 0) * 10) / 10} {item.unit}
+                    </td>
+                    <td>{item.aqi === null ? "–" : Math.round(item.aqi)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          ) : null}
+          {air.dust !== null && air.dust >= 50 ? <p>Dust: {Math.round(air.dust)} μg/m³ near the ground. Expect hazy, gritty air.</p> : null}
+          {air.haze !== null && air.haze >= 0.5 ? <p>Haze: the whole air column is murky (optical depth {air.haze.toFixed(1)}), so views will be poor.</p> : null}
+          {outlook ? <p>{outlook}</p> : null}
+          <p className="muted">Modelled by CAMS on a coarse grid, not measured at a station. Trust the trend more than the exact number.</p>
+        </details>
+      ) : null}
+    </section>
+  );
+}
+
 function NowCard({ now }: { now: Nowcast }) {
   const maxRain = Math.max(1, ...now.hours.map((hour) => hour.precipitation));
   return (
@@ -712,6 +783,13 @@ function DayDetail({
 
       <p className="detail-footer">
         {typeof forecastElevation === "number" ? <span>Forecast for {Math.round(forecastElevation).toLocaleString("en")} m</span> : null}
+        {day.air ? (
+          <span>
+            Air: AQI {day.air.aqi} · {day.air.label}
+          </span>
+        ) : day.air === null ? (
+          <span>No air-quality data this far ahead</span>
+        ) : null}
         {rawUrl ? (
           <a href={rawUrl} target="_blank" rel="noopener noreferrer">
             See raw data on Open-Meteo <ExternalLink size={14} aria-hidden="true" />
@@ -735,7 +813,8 @@ function ForecastResults({
   highForecast,
   highPoint,
   rawUrl,
-  modelUrl
+  modelUrl,
+  air
 }: {
   forecast: OpenMeteoResponse;
   activity: ActivityMode;
@@ -749,7 +828,13 @@ function ForecastResults({
   highPoint: number | null;
   rawUrl: string | null;
   modelUrl: string | null;
+  air: OpenMeteoResponse | null;
 }) {
+  const clock = useMemo(() => locationNow(forecast), [forecast]);
+  const airNow = useMemo(() => (air ? buildAirNow(air, clock) : null), [air, clock]);
+  const outlook = useMemo(() => airOutlook(forecast, clock), [forecast, clock]);
+  const chartForecast = useMemo(() => mergeAirIntoForecast(forecast, air), [forecast, air]);
+  const chartSelection = useMemo(() => (air ? { ...selection, hourly: [...selection.hourly, "us_aqi", "pm2_5"] } : selection), [selection, air]);
   const summary = summarizeScores(days);
   const best = summary.bestDay || days[0];
   const [pickedDate, setPickedDate] = useState<string | null>(null);
@@ -767,7 +852,9 @@ function ForecastResults({
 
   return (
     <div className={`results-content ${refreshing ? "is-refreshing" : ""}`} aria-busy={refreshing}>
+      {activity === "city" && airNow ? <AirCard air={airNow} full outlook={outlook} /> : null}
       {now ? <NowCard now={now} /> : null}
+      {activity !== "city" && airNow ? <AirCard air={airNow} full={false} outlook={null} /> : null}
 
       <section className="days-section" aria-labelledby="days-heading">
         <div className="section-row">
@@ -796,6 +883,7 @@ function ForecastResults({
                 <span className="ds-date">{date.getDate()}</span>
                 <strong>{day.score}</strong>
                 <small>{shortLabel(day.label)}</small>
+                {day.air && day.air.aqi > 100 ? <span className="ds-air">AQI {day.air.aqi}</span> : null}
                 {isBest ? <span className="ds-best">Best</span> : null}
               </button>
             );
@@ -818,7 +906,7 @@ function ForecastResults({
 
       <WhenVisible placeholder={<div className="chart-skeleton">Charts load when you scroll here</div>}>
         <Suspense fallback={<div className="chart-skeleton">Loading charts…</div>}>
-          <WeatherCharts forecast={forecast} selection={selection} />
+          <WeatherCharts forecast={chartForecast} selection={chartSelection} />
         </Suspense>
       </WhenVisible>
     </div>
@@ -1136,6 +1224,40 @@ export default function OutdoorPlanner() {
     return () => controller.abort();
   }, [forecast, highPoint, coordinates?.lat, coordinates?.lng]);
 
+  // Air quality: a second, small request. City mode asks for the pollutant breakdown too.
+  const [air, setAir] = useState<OpenMeteoResponse | null>(null);
+  const fullAir = activity === "city";
+  useEffect(() => {
+    if (!forecast || !coordinates) {
+      setAir(null);
+      return undefined;
+    }
+    const url = buildAirQualityUrl(coordinates.lat, coordinates.lng, fullAir);
+    const key = `air|${url}`;
+    const fresh = getCachedForecast(key);
+    if (fresh) {
+      setAir(fresh.data);
+      return undefined;
+    }
+    // Show the last saved reading for this place while the network catches up; never another place's air.
+    setAir(getCachedForecast(key, true)?.data ?? null);
+    const controller = new AbortController();
+    fetchAirQuality(url, controller.signal)
+      .then((data) => {
+        setCachedForecast(key, data);
+        setAir(data);
+      })
+      .catch(() => {
+        // Air quality is an extra layer: the weather plan still works without it.
+      });
+    return () => controller.abort();
+  }, [forecast, coordinates?.lat, coordinates?.lng, fullAir]);
+
+  const plannedDays = useMemo(
+    () => applyAirToDays(scoredDays, air, activity, { now: forecast ? locationNow(forecast) : null, highPoint }),
+    [scoredDays, air, activity, forecast, highPoint]
+  );
+
   const highDays = useMemo(() => {
     if (!highForecast) return [];
     return scoreForecast(highForecast, activity, scoredDays.map((day) => day.date));
@@ -1382,7 +1504,8 @@ export default function OutdoorPlanner() {
           <ForecastResults
             forecast={forecast}
             activity={activity}
-            days={scoredDays}
+            days={plannedDays}
+            air={air}
             selection={selection}
             lastUpdated={lastUpdated}
             stale={stale}
@@ -1409,7 +1532,7 @@ export default function OutdoorPlanner() {
         <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">
           Open-Meteo.com
         </a>{" "}
-        (CC BY 4.0) · Map © OpenStreetMap contributors
+        (CC BY 4.0) · Air quality by CAMS ENSEMBLE via Open-Meteo · Map © OpenStreetMap contributors
       </footer>
     </main>
   );

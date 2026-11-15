@@ -7,6 +7,7 @@ const activityLabels: Record<ActivityMode, string> = {
   trekking: "trekking",
   camping: "camping",
   fishing: "fishing",
+  city: "being out in the city",
   custom: "outdoor planning"
 };
 
@@ -15,6 +16,7 @@ const baseGear: Record<ActivityMode, string[]> = {
   trekking: ["Water", "offline map", "first-aid kit"],
   camping: ["Headlamp", "warm layer", "water storage"],
   fishing: ["Wind layer", "sun protection", "dry bag"],
+  city: [],
   custom: ["Water", "weather-aware layers", "charged phone"]
 };
 
@@ -188,7 +190,7 @@ function hourSuitability(hour: HourPoint, activity: ActivityMode): number {
   const wind = windThresholds(activity);
   const comfort = tempComfort(activity);
 
-  if (activity !== "camping" && isDay === 0) score -= 45;
+  if (activity !== "camping" && activity !== "city" && isDay === 0) score -= 45;
   if (activity === "camping" && (hourOfDay < 13 || hourOfDay > 20)) score -= 15;
   if (weatherCode !== null && thunderCodes.has(weatherCode)) score -= 80;
   if (weatherCode !== null && fogCodes.has(weatherCode)) score -= 18;
@@ -239,7 +241,7 @@ export function findBestTimeWindow(hours: HourPoint[], activity: ActivityMode): 
         activity === "camping" && hourPart(slice[0].time) >= 14 && hourPart(slice[0].time) <= 18 ? 8 : 0;
       const fishingBonus =
         activity === "fishing" && (hourPart(slice[0].time) <= 9 || hourPart(slice[slice.length - 1].time) >= 17) ? 6 : 0;
-      const daylightPenalty = activity !== "camping" && daylightShare < 0.75 ? 20 : 0;
+      const daylightPenalty = activity !== "camping" && activity !== "city" && daylightShare < 0.75 ? 20 : 0;
       const windowScore = clamp(average + setupBonus + fishingBonus - daylightPenalty);
       if (!best || windowScore > best.score) {
         const startLabel = formatTime(slice[0].time);
@@ -249,7 +251,9 @@ export function findBestTimeWindow(hours: HourPoint[], activity: ActivityMode): 
             ? "Best setup window based on rain, wind, and daylight."
             : activity === "fishing"
               ? "Best calm daylight window, with preference for early or late hours."
-              : "Best daylight window based on rain, gusts, temperature, and visibility.";
+              : activity === "city"
+                ? "Driest, most comfortable hours to be outside."
+                : "Best daylight window based on rain, gusts, temperature, and visibility.";
         best = { start: startLabel, end: endLabel, reason, score: Math.round(windowScore) };
       }
     }
@@ -294,6 +298,11 @@ function buildSummary(activity: ActivityMode, date: string, label: ScoreLabel, b
 
 function relevantHours(hours: HourPoint[], activity: ActivityMode): HourPoint[] {
   if (activity === "camping") return hours;
+  // City life runs into the evening: count 06:00–22:59 instead of daylight only.
+  if (activity === "city") {
+    const waking = hours.filter((hour) => hourPart(hour.time) >= 6 && hourPart(hour.time) <= 22);
+    return waking.length ? waking : hours;
+  }
   const daylight = hours.filter((hour) => asNumber(hour.is_day) !== 0);
   return daylight.length ? daylight : hours;
 }
@@ -311,7 +320,7 @@ function scoreDay(forecast: OpenMeteoResponse, activity: ActivityMode, date: str
   const isToday = now !== null && datePart(now) === date;
   const nowHour = now !== null ? `${now.slice(0, 13)}:00` : null;
   const remaining = isToday && nowHour ? allHours.filter((hour) => hour.time >= nowHour) : allHours;
-  const dayOver = isToday && activity !== "camping" && remaining.length > 0 && !remaining.some((hour) => asNumber(hour.is_day) === 1) && allHours.some((hour) => asNumber(hour.is_day) === 1);
+  const dayOver = isToday && activity !== "camping" && activity !== "city" && remaining.length > 0 && !remaining.some((hour) => asNumber(hour.is_day) === 1) && allHours.some((hour) => asNumber(hour.is_day) === 1);
   // For today, judge only the hours still ahead; daily totals include hours that already passed.
   const hours = isToday && remaining.length && !dayOver ? remaining : allHours;
   const preferHourly = isToday && remaining.length > 0 && !dayOver;
@@ -713,7 +722,7 @@ function scoreDay(forecast: OpenMeteoResponse, activity: ActivityMode, date: str
     ? activityHours.reduce((sum, hour) => sum + hourSuitability(hour, activity), 0) / activityHours.length
     : scoreRef.value;
 
-  const bestWindow = dayOver ? null : findBestTimeWindow(hours, activity);
+  const bestWindow = dayOver ? null : findBestTimeWindow(activity === "city" ? relevantHours(hours, activity) : hours, activity);
   // Only warn about hours the user would actually be out: daylight, except for camping.
   const avoidWindow = dayOver ? null : findAvoidWindow(relevantHours(hours, activity), activity);
   if (!bestWindow) scoreRef.value -= activity === "camping" ? 8 : 12;
@@ -726,7 +735,7 @@ function scoreDay(forecast: OpenMeteoResponse, activity: ActivityMode, date: str
   const summary = dayOver
     ? `Daylight is over for today; check tomorrow for ${activityLabels[activity]}.`
     : wetShare >= 0.5
-      ? `${weekday(date)} is wet for ${activityLabels[activity]}: rain in ${wetHours} of ${activityHours.length} ${isToday ? "remaining " : ""}${activity === "camping" ? "" : "daylight "}hours${bestWindow ? `; driest window ${bestWindow.start}–${bestWindow.end}` : ""}.`
+      ? `${weekday(date)} is wet for ${activityLabels[activity]}: rain in ${wetHours} of ${activityHours.length} ${isToday ? "remaining " : ""}${activity === "camping" || activity === "city" ? "" : "daylight "}hours${bestWindow ? `; driest window ${bestWindow.start}–${bestWindow.end}` : ""}.`
       : buildSummary(activity, date, label, bestWindow);
   const topRisk = severeRisks[0] || warnings[0];
   const details = topRisk

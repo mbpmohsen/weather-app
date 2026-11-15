@@ -41,6 +41,7 @@ interface SeriesDefinition {
 }
 
 const groupDefinitions: Array<{ id: string; title: string; series: SeriesDefinition[] }> = [
+  { id: "air", title: "Air quality", series: [{ key: "us_aqi" }, { key: "pm2_5" }] },
   { id: "temperature", title: "Temperature", series: [{ key: "temperature_2m" }, { key: "apparent_temperature" }] },
   {
     id: "rain",
@@ -67,8 +68,19 @@ const groupDefinitions: Array<{ id: string; title: string; series: SeriesDefinit
   { id: "uv", title: "UV index", series: [{ key: "uv_index" }] }
 ];
 
+/** Air-quality series come from a second API and are not in the weather variable registry. */
+const extraLabels: Record<string, string> = { us_aqi: "US AQI", pm2_5: "PM2.5" };
+
 function interpretationFor(key: string, value: number | null): string {
   if (value === null) return "No value";
+  if (key === "us_aqi") {
+    if (value > 300) return "Hazardous";
+    if (value > 200) return "Very unhealthy";
+    if (value > 150) return "Unhealthy";
+    if (value > 100) return "Unhealthy for sensitive groups";
+    if (value > 50) return "Moderate";
+    return "Good";
+  }
   if (key.includes("precipitation_probability")) {
     if (value >= 70) return "Rain risk elevated";
     if (value >= 40) return "Watch the sky";
@@ -136,7 +148,7 @@ export function buildChartGroups(forecast: OpenMeteoResponse, selection: Variabl
         }
         series.push({
           key,
-          label: meta?.label || key,
+          label: meta?.label || extraLabels[key] || key,
           unit,
           scale: unit,
           kind: definition.kind ?? "line",

@@ -1,4 +1,4 @@
-export type ActivityMode = "hiking" | "trekking" | "camping" | "fishing" | "custom";
+export type ActivityMode = "hiking" | "trekking" | "camping" | "fishing" | "city" | "custom";
 
 export type VariableScope = "current" | "hourly" | "daily";
 
@@ -116,6 +116,8 @@ export interface ScoredDay {
   consideredHours?: number;
   /** For today: scoring starts at this local time ("HH:MM"); earlier hours are ignored. */
   fromTime?: string | null;
+  /** Air quality for the day (US AQI), or null when the 5-day air forecast doesn't reach this date. */
+  air?: { aqi: number; peak: number; label: string } | null;
 }
 
 export interface ForecastSummary {

@@ -1,10 +1,10 @@
 import type { ActivityMode, VariableScope, VariableSelection, WeatherCategory, WeatherVariable } from "./types";
 
-const allModes: ActivityMode[] = ["hiking", "trekking", "camping", "fishing", "custom"];
+const allModes: ActivityMode[] = ["hiking", "trekking", "camping", "fishing", "city", "custom"];
 const trailModes: ActivityMode[] = ["hiking", "trekking", "custom"];
 const campModes: ActivityMode[] = ["camping", "custom"];
 const fishModes: ActivityMode[] = ["fishing", "custom"];
-const allOutdoorModes: ActivityMode[] = ["hiking", "trekking", "camping", "fishing", "custom"];
+const allOutdoorModes: ActivityMode[] = ["hiking", "trekking", "camping", "fishing", "city", "custom"];
 
 const hourly = (
   key: string,

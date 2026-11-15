@@ -132,6 +132,13 @@ export const activityPresets: Record<ActivityMode, ActivityPreset> = {
       ]
     )
   },
+  city: {
+    id: "city",
+    label: "City",
+    shortLabel: "City",
+    description: "Everyday use in town: air quality first, then rain, wind, temperature and UV. Evening hours count.",
+    recommended: selection(commonCurrent, commonHourly.concat("uv_index"), commonDaily)
+  },
   custom: {
     id: "custom",
     label: "Custom",
