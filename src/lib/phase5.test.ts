@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { defaultWeekend, filterDatesForRange } from "./dateRanges";
+import { defaultWeekend, filterDatesForRange, forecastLocalDate } from "./dateRanges";
 import { buildModelComparisonUrl, compareModelsForDate } from "./modelComparison";
 import { buildForecastUrl } from "./openMeteoClient";
 import type { OpenMeteoResponse } from "./types";
@@ -9,12 +9,20 @@ describe("weekend presets", () => {
   const dates = ["2026-11-11", "2026-11-12", "2026-11-13", "2026-11-14", "2026-11-15"];
   it("uses Thu–Fri in Iran", () => {
     expect(defaultWeekend("Asia/Tehran")).toBe("thu-fri");
-    expect(filterDatesForRange(dates, { id: "weekend" }, new Date(), "thu-fri")).toEqual(["2026-11-12", "2026-11-13"]);
+    expect(filterDatesForRange(dates, { id: "weekend" }, "2026-11-11", "thu-fri")).toEqual(["2026-11-12", "2026-11-13"]);
   });
   it("uses Sat–Sun elsewhere", () => {
     expect(defaultWeekend("Europe/Amsterdam")).toBe("sat-sun");
-    expect(filterDatesForRange(dates, { id: "weekend" }, new Date(), "sat-sun")).toEqual(["2026-11-14", "2026-11-15"]);
+    expect(filterDatesForRange(dates, { id: "weekend" }, "2026-11-11", "sat-sun")).toEqual(["2026-11-14", "2026-11-15"]);
   });
+});
+
+it("picks seven upcoming dates from a saved sixteen-day forecast using the forecast location date", () => {
+  const dates = Array.from({ length: 16 }, (_, i) => new Date(Date.UTC(2026, 10, 11 + i)).toISOString().slice(0, 10));
+  const today = forecastLocalDate({ latitude: 35.7, longitude: 51.4, timezone: "Asia/Tehran" }, new Date("2026-11-12T21:00:00Z"));
+  expect(today).toBe("2026-11-13");
+  expect(filterDatesForRange(dates, { id: "next7" }, today)).toEqual(dates.slice(2, 9));
+  expect(filterDatesForRange(dates, { id: "today" }, "2026-12-01")).toEqual([]);
 });
 
 describe("elevation", () => {

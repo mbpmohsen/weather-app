@@ -26,9 +26,27 @@ export interface ChartTimeline {
   times: string[];
   /** Seconds since epoch, treating the location's local wall-clock time as UTC so the browser's timezone never shifts labels. */
   stamps: number[];
+  codes: Array<number | string | null>;
   wet: boolean[];
   night: boolean[];
   groups: ChartGroup[];
+}
+
+export interface ChartDay {
+  date: string;
+  first: number;
+  last: number;
+}
+
+export function chartDays(times: readonly string[]): ChartDay[] {
+  const days: ChartDay[] = [];
+  times.forEach((time, index) => {
+    const date = time.slice(0, 10);
+    const previous = days[days.length - 1];
+    if (previous?.date === date) previous.last = index;
+    else days.push({ date, first: index, last: index });
+  });
+  return days;
 }
 
 interface SeriesDefinition {
@@ -163,9 +181,17 @@ export function buildChartGroups(forecast: OpenMeteoResponse, selection: Variabl
     .filter((group) => group.series.length > 0);
 }
 
-export function buildChartTimeline(forecast: OpenMeteoResponse, selection: VariableSelection): ChartTimeline {
-  const times = ((forecast.hourly?.time as string[] | undefined) || []) as string[];
-  const hourly = forecast.hourly ?? {};
+export function buildChartTimeline(forecast: OpenMeteoResponse, selection: VariableSelection, dates?: readonly string[]): ChartTimeline {
+  let hourly = forecast.hourly ?? {};
+  let times = (hourly.time ?? []) as string[];
+  if (dates) {
+    const requested = new Set(dates);
+    const indices = times.flatMap((time, index) => requested.has(time.slice(0, 10)) ? [index] : []);
+    if (indices.length !== times.length) {
+      hourly = Object.fromEntries(Object.entries(hourly).map(([key, values]) => [key, indices.map((index) => values[index] ?? null)]));
+      times = (hourly.time ?? []) as string[];
+    }
+  }
   const wet = times.map((_, index) => {
     const hour: Record<string, unknown> = {};
     Object.entries(hourly).forEach(([key, values]) => {
@@ -175,5 +201,5 @@ export function buildChartTimeline(forecast: OpenMeteoResponse, selection: Varia
   });
   const isDay = hourly.is_day;
   const night = times.map((_, index) => (isDay ? isDay[index] === 0 : false));
-  return { times, stamps: times.map(localStamp), wet, night, groups: buildChartGroups(forecast, selection) };
+  return { times, stamps: times.map(localStamp), codes: hourly.weather_code ?? [], wet, night, groups: buildChartGroups({ ...forecast, hourly }, selection) };
 }

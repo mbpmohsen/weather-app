@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildChartTimeline, localStamp } from "./chartAdapters";
+import { buildChartTimeline, chartDays, localStamp } from "./chartAdapters";
 import type { OpenMeteoResponse } from "./types";
 
 const time = ["2026-11-08T05:00", "2026-11-08T06:00", "2026-11-08T07:00"];
@@ -43,5 +43,21 @@ describe("chartAdapters", () => {
     const timeline = buildChartTimeline(forecast, selection);
     expect(timeline.wet).toEqual([false, true, false]);
     expect(timeline.night).toEqual([true, false, false]);
+  });
+
+  it("keeps day and hour indices aligned when narrowing a sixteen-day forecast", () => {
+    const times = Array.from({ length: 16 * 24 }, (_, i) => new Date(Date.UTC(2026, 10, 8, i)).toISOString().slice(0, 16));
+    const longForecast: OpenMeteoResponse = {
+      ...forecast,
+      hourly: { time: times, precipitation: times.map((_, i) => i), weather_code: times.map((_, i) => i < 15 * 24 ? 0 : 61) }
+    };
+    const full = buildChartTimeline(longForecast, selection);
+    expect(chartDays(full.times)).toHaveLength(16);
+    expect(chartDays(full.times).at(-1)).toEqual({ date: "2026-11-23", first: 360, last: 383 });
+
+    const oneDay = buildChartTimeline(longForecast, selection, ["2026-11-23"]);
+    expect(chartDays(oneDay.times)).toEqual([{ date: "2026-11-23", first: 0, last: 23 }]);
+    expect(oneDay.codes[23]).toBe(61);
+    expect(oneDay.groups[0].series[0].values[23]).toBe(383);
   });
 });

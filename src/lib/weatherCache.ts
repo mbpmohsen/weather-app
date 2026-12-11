@@ -1,4 +1,5 @@
 import type { Coordinates, ForecastRequest, OpenMeteoResponse } from "./types";
+import { forecastDates, forecastLocalDate } from "./dateRanges";
 import { normalizeSelection } from "./weatherVariableRegistry";
 
 const FORECAST_PREFIX = "trailwise:forecast:";
@@ -19,7 +20,7 @@ export interface RecentLocation extends Coordinates {
 }
 
 function canUseStorage(): boolean {
-  return typeof window !== "undefined" && typeof window.localStorage !== "undefined";
+  return typeof window !== "undefined" && "localStorage" in window;
 }
 
 export function makeForecastCacheKey(request: ForecastRequest): string {
@@ -42,11 +43,32 @@ export function getCachedForecast(key: string, allowStale = false): CachedForeca
     const raw = window.localStorage.getItem(`${FORECAST_PREFIX}${key}`);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as CachedForecast;
-    const isFresh = Date.now() - parsed.savedAt < FORECAST_TTL_MS;
-    return isFresh || allowStale ? parsed : null;
+    if (!parsed?.data || !Number.isFinite(parsed.savedAt)) return null;
+    return allowStale || isForecastFresh(parsed) ? parsed : null;
   } catch {
     return null;
   }
+}
+
+export function isForecastFresh(forecast: CachedForecast): boolean {
+  return Date.now() - forecast.savedAt < FORECAST_TTL_MS;
+}
+
+export function getCompatibleForecast(request: ForecastRequest): CachedForecast | null {
+  const now = new Date();
+  let best: CachedForecast | null = null;
+  let bestCoverage = 0;
+  for (let forecastDays = request.forecastDays; forecastDays <= 16; forecastDays++) {
+    const candidate = getCachedForecast(makeForecastCacheKey({ ...request, forecastDays }), true);
+    if (!candidate) continue;
+    const today = forecastLocalDate(candidate.data, now);
+    const coverage = Math.min(request.forecastDays, forecastDates(candidate.data).filter((date) => date >= today).length);
+    if (coverage > bestCoverage || (coverage === bestCoverage && best && candidate.savedAt > best.savedAt)) {
+      best = candidate;
+      bestCoverage = coverage;
+    }
+  }
+  return best;
 }
 
 export function setCachedForecast(key: string, data: OpenMeteoResponse): void {
@@ -68,12 +90,15 @@ export function getRecentLocations(): RecentLocation[] {
   }
 }
 
-export function addRecentLocation(location: Coordinates): RecentLocation[] {
+export function addRecentLocation(location: Coordinates, name?: string): RecentLocation[] {
   if (!canUseStorage()) return [];
-  const label = `${location.lat.toFixed(4)}, ${location.lng.toFixed(4)}`;
+  const previous = getRecentLocations();
+  // Keep a place name we already know for this spot when the new entry has none.
+  const known = previous.find((recent) => Math.abs(recent.lat - location.lat) <= 0.0001 && Math.abs(recent.lng - location.lng) <= 0.0001);
+  const label = name || (known && !/^-?\d/.test(known.label) ? known.label : `${location.lat.toFixed(4)}, ${location.lng.toFixed(4)}`);
   const next: RecentLocation[] = [
-    { ...location, label, savedAt: Date.now() },
-    ...getRecentLocations().filter((recent) => Math.abs(recent.lat - location.lat) > 0.0001 || Math.abs(recent.lng - location.lng) > 0.0001)
+    { lat: location.lat, lng: location.lng, label, savedAt: Date.now() },
+    ...previous.filter((recent) => Math.abs(recent.lat - location.lat) > 0.0001 || Math.abs(recent.lng - location.lng) > 0.0001)
   ].slice(0, MAX_RECENT_LOCATIONS);
   try {
     window.localStorage.setItem(RECENT_LOCATIONS_KEY, JSON.stringify(next));

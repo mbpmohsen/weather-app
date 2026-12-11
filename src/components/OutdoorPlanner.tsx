@@ -5,6 +5,17 @@ import {
   CheckCircle2,
   Clock,
   CloudSun,
+  CloudMoon,
+  Cloud,
+  CloudFog,
+  CloudDrizzle,
+  CloudRain,
+  CloudSnow,
+  CloudLightning,
+  Droplets,
+  Sun,
+  Moon,
+  SunMoon,
   Compass,
   Fish,
   LocateFixed,
@@ -14,6 +25,8 @@ import {
   Navigation,
   RefreshCcw,
   Search,
+  Map as MapIcon,
+  WifiOff,
   Share2,
   ShieldAlert,
   SlidersHorizontal,
@@ -26,14 +39,16 @@ import {
 } from "lucide-preact";
 import type { ComponentChildren } from "preact";
 import { lazy, Suspense } from "preact/compat";
-import { useEffect, useMemo, useRef, useState } from "preact/hooks";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { activityModes, activityPresets, getActivityPreset } from "../lib/activityPresets";
 import { parseCoordinates, validateCoordinates } from "../lib/coordinateParser";
-import { dateRangeOptions, defaultWeekend, filterDatesForRange, forecastDaysForRange, weekendPresets, type WeekendPreset } from "../lib/dateRanges";
+import { dateRangeOptions, defaultWeekend, filterDatesForRange, forecastDates, forecastDaysForRange, forecastLocalDate, weekendPresets, type WeekendPreset } from "../lib/dateRanges";
 import { parseElevation, summarizeHighPoint } from "../lib/highPoint";
 import { buildModelComparisonUrl, compareModelsForDate, type ModelAgreement } from "../lib/modelComparison";
 import { explainForecast } from "../lib/explanationEngine";
-import { buildNowcast, withCoreVariables, type Nowcast } from "../lib/nowcast";
+import { searchPlaces, type Place } from "../lib/geocoding";
+import { dayRanges, hoursForDay, rangeScale } from "../lib/dayView";
+import { buildNowcast, weatherCodeLabel, withCoreVariables, type Nowcast } from "../lib/nowcast";
 import { buildForecastUrl, fetchOpenMeteoForecast, OpenMeteoError } from "../lib/openMeteoClient";
 import { locationNow, scoreForecast, summarizeScores } from "../lib/scoringEngine";
 import { airOutlook, applyAirToDays, buildAirNow, buildAirQualityUrl, fetchAirQuality, mergeAirIntoForecast, type AirNow } from "../lib/airQuality";
@@ -41,8 +56,10 @@ import type { ActivityMode, Coordinates, DateRangeSelection, ForecastRequest, Op
 import {
   addRecentLocation,
   getCachedForecast,
+  getCompatibleForecast,
   getCustomPreset,
   getRecentLocations,
+  isForecastFresh,
   makeForecastCacheKey,
   saveCustomPreset,
   type RecentLocation,
@@ -174,12 +191,6 @@ function saveWeekend(value: WeekendPreset): void {
   }
 }
 
-function forecastDates(forecast: OpenMeteoResponse): string[] {
-  const daily = ((forecast.daily?.time as string[] | undefined) || []) as string[];
-  if (daily.length) return daily;
-  return Array.from(new Set((((forecast.hourly?.time as string[] | undefined) || []) as string[]).map((time) => time.slice(0, 10))));
-}
-
 function statusClass(label: string): string {
   if (label === "Excellent") return "status-excellent";
   if (label === "Good") return "status-good";
@@ -212,6 +223,168 @@ function updateShareUrl(coordinates: Coordinates, activity: ActivityMode, range:
   }
   if (highPoint) params.set("alt", `${highPoint}`);
   window.history.replaceState(null, "", `${window.location.pathname}?${params.toString()}`);
+}
+
+/**
+ * Primary way to pick a place: a ~2 KB search request instead of ~500 KB of map tiles.
+ * Accessible combobox: arrow keys move, Enter picks, Escape closes.
+ */
+function PlaceSearch({ onPick }: { onPick: (place: Place) => void }) {
+  const [query, setQuery] = useState("");
+  const [results, setResults] = useState<Place[]>([]);
+  const [status, setStatus] = useState<"idle" | "loading" | "empty" | "error" | "offline">("idle");
+  const [active, setActive] = useState(-1);
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    const text = query.trim();
+    if (text.length < 2) {
+      setResults([]);
+      setStatus("idle");
+      return undefined;
+    }
+    const controller = new AbortController();
+    const handle = window.setTimeout(() => {
+      setStatus("loading");
+      searchPlaces(text, controller.signal)
+        .then((places) => {
+          setResults(places);
+          setActive(places.length ? 0 : -1);
+          setStatus(places.length ? "idle" : "empty");
+          setOpen(true);
+        })
+        .catch((error) => {
+          if (error instanceof DOMException && error.name === "AbortError") return;
+          setStatus(typeof navigator !== "undefined" && navigator.onLine === false ? "offline" : "error");
+          setOpen(true);
+        });
+    }, 300);
+    return () => {
+      window.clearTimeout(handle);
+      controller.abort();
+    };
+  }, [query]);
+
+  function pick(place: Place) {
+    onPick(place);
+    setQuery("");
+    setResults([]);
+    setOpen(false);
+  }
+
+  const showList = open && (results.length > 0 || status === "empty" || status === "error" || status === "offline");
+
+  return (
+    <div className="place-search">
+      <label className="search-field place-search-field">
+        {status === "loading" ? <LoaderCircle className="spin" size={16} aria-hidden="true" /> : <Search size={16} aria-hidden="true" />}
+        <span className="sr-only">Search for a place</span>
+        <input
+          type="search"
+          role="combobox"
+          aria-expanded={showList}
+          aria-controls="place-results"
+          aria-autocomplete="list"
+          aria-activedescendant={showList && active >= 0 ? `place-${results[active]?.id}` : undefined}
+          value={query}
+          placeholder="Search a town, peak or park"
+          autoComplete="off"
+          enterKeyHint="search"
+          onInput={(event) => {
+            setQuery(event.currentTarget.value);
+            setOpen(true);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowDown" && results.length) {
+              event.preventDefault();
+              setActive((index) => (index + 1) % results.length);
+            } else if (event.key === "ArrowUp" && results.length) {
+              event.preventDefault();
+              setActive((index) => (index <= 0 ? results.length - 1 : index - 1));
+            } else if (event.key === "Enter" && showList && results[active]) {
+              event.preventDefault();
+              pick(results[active]);
+            } else if (event.key === "Escape") {
+              setOpen(false);
+            }
+          }}
+          onBlur={() => window.setTimeout(() => setOpen(false), 150)}
+        />
+      </label>
+      {showList ? (
+        <ul id="place-results" className="place-results" role="listbox" aria-label="Places">
+          {results.map((place, index) => (
+            <li
+              key={place.id}
+              id={`place-${place.id}`}
+              role="option"
+              aria-selected={index === active}
+              className={index === active ? "is-active" : ""}
+              onMouseDown={(event) => {
+                event.preventDefault();
+                pick(place);
+              }}
+              onMouseEnter={() => setActive(index)}
+            >
+              <strong>{place.name}</strong>
+              <span>
+                {place.context}
+                {typeof place.elevation === "number" ? ` · ${Math.round(place.elevation).toLocaleString("en")} m` : ""}
+              </span>
+            </li>
+          ))}
+          {status === "empty" ? <li className="place-note">No place called “{query.trim()}”. Try another spelling, or paste coordinates below.</li> : null}
+          {status === "offline" ? <li className="place-note">You are offline. Recent places below still work.</li> : null}
+          {status === "error" ? <li className="place-note">Search is not reachable right now. Paste coordinates or open the map.</li> : null}
+        </ul>
+      ) : null}
+    </div>
+  );
+}
+
+type ThemeChoice = "auto" | "light" | "dark";
+const THEME_KEY = "trailwise:theme";
+
+/** Auto → Light → Dark. "Auto" follows the system; the choice is applied before paint by index.astro. */
+function ThemeToggle() {
+  const [theme, setTheme] = useState<ThemeChoice>("auto");
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(THEME_KEY);
+      if (saved === "light" || saved === "dark") setTheme(saved);
+    } catch {
+      // Storage blocked: stay on auto.
+    }
+  }, []);
+
+  function choose(next: ThemeChoice) {
+    setTheme(next);
+    const root = document.documentElement;
+    if (next === "auto") delete root.dataset.theme;
+    else root.dataset.theme = next;
+    try {
+      if (next === "auto") window.localStorage.removeItem(THEME_KEY);
+      else window.localStorage.setItem(THEME_KEY, next);
+    } catch {
+      // The choice still applies for this visit.
+    }
+  }
+
+  const next: ThemeChoice = theme === "auto" ? "light" : theme === "light" ? "dark" : "auto";
+  const Icon = theme === "light" ? Sun : theme === "dark" ? Moon : SunMoon;
+  const label = theme === "auto" ? "Auto" : theme === "light" ? "Light" : "Dark";
+  return (
+    <button
+      type="button"
+      className="icon-text-button theme-toggle"
+      onClick={() => choose(next)}
+      aria-label={`Theme: ${label}. Switch to ${next}.`}
+      title={`Theme: ${label} (tap for ${next})`}
+    >
+      <Icon size={17} aria-hidden="true" />
+      <span>{label}</span>
+    </button>
+  );
 }
 
 function ActivityModeSelector({
@@ -528,8 +701,9 @@ function AirCard({ air, full, outlook }: { air: AirNow; full: boolean; outlook: 
 
 function NowCard({ now }: { now: Nowcast }) {
   const maxRain = Math.max(1, ...now.hours.map((hour) => hour.precipitation));
+  const showTimeline = now.hours.some((hour) => hour.wet || (hour.probability ?? 0) >= 20);
   return (
-    <section className={`now-card ${now.wetNow ? "is-wet" : ""}`} aria-labelledby="now-heading">
+    <section className={`now-card ${now.wetNow ? "is-wet" : ""} ${showTimeline ? "" : "is-compact"}`} aria-labelledby="now-heading">
       <div className="now-main">
         <p className="eyebrow">Now · {now.time} local</p>
         <h2 id="now-heading">
@@ -542,6 +716,8 @@ function NowCard({ now }: { now: Nowcast }) {
           {now.precipitation !== null && now.precipitation > 0 ? ` · ${now.precipitation.toFixed(1)} mm/h` : ""}
         </p>
       </div>
+      {/* A row of empty bars says nothing the headline doesn't; only draw the timeline when rain is in play. */}
+      {showTimeline ? (
       <ol className="now-timeline" aria-label={`Rain over the next ${now.hours.length} hours`}>
         {now.hours.map((hour) => (
           <li key={hour.time} className={hour.wet ? "is-wet" : ""}>
@@ -554,7 +730,157 @@ function NowCard({ now }: { now: Nowcast }) {
           </li>
         ))}
       </ol>
+      ) : null}
     </section>
+  );
+}
+
+/** One SVG icon per weather code; ~0 KB extra, themeable, unlike raster 3D icons. */
+function WeatherGlyph({ code, isDay = true, size = 20 }: { code: number | null; isDay?: boolean; size?: number }) {
+  const props = { size, "aria-hidden": true as const, className: "wx-glyph" };
+  if (code === null) return <Cloud {...props} />;
+  if (code >= 95) return <CloudLightning {...props} />;
+  if ((code >= 71 && code <= 77) || code === 85 || code === 86) return <CloudSnow {...props} />;
+  if ((code >= 61 && code <= 67) || (code >= 80 && code <= 82)) return <CloudRain {...props} />;
+  if (code >= 51 && code <= 57) return <CloudDrizzle {...props} />;
+  if (code === 45 || code === 48) return <CloudFog {...props} />;
+  if (code === 3) return <Cloud {...props} />;
+  if (code === 1 || code === 2) return isDay ? <CloudSun {...props} /> : <CloudMoon {...props} />;
+  return isDay ? <Sun {...props} /> : <Moon {...props} />;
+}
+
+function formatTemp(value: number | null): string {
+  return value === null ? "–" : `${Math.round(value)}°`;
+}
+
+/**
+ * Hour by hour for the chosen day. The best window is drawn as one continuous band
+ * so "when should I go" is a shape, not a sentence.
+ */
+function HourStrip({ forecast, day, now }: { forecast: OpenMeteoResponse; day: ScoredDay; now: string | null }) {
+  const cells = useMemo(() => hoursForDay(forecast, day.date, day.bestWindow, day.avoidWindow, now), [forecast, day, now]);
+  const listRef = useRef<HTMLOListElement>(null);
+  // On every day change, bring the best window (or the start) into view instead of keeping the old scroll.
+  useEffect(() => {
+    const list = listRef.current;
+    if (!list) return;
+    const target = list.querySelector<HTMLElement>(".best-start") ?? list.querySelector<HTMLElement>(".is-avoid");
+    list.scrollLeft = target ? Math.max(0, target.offsetLeft - 8) : 0;
+  }, [day.date, cells.length]);
+  if (cells.length < 2) return null;
+  return (
+    <div className="hour-strip-wrap">
+      <div className="hour-legend" aria-hidden="true">
+        {day.bestWindow ? <span className="hl-best">Best time</span> : null}
+        {day.avoidWindow ? <span className="hl-avoid">Avoid</span> : null}
+      </div>
+      <ol ref={listRef} className="hour-strip" aria-label={`Hour by hour, ${formatDayLong(day.date)}`}>
+        {cells.map((cell, index) => {
+          const prev = cells[index - 1];
+          const next = cells[index + 1];
+          const classes = [
+            "hour-cell",
+            cell.inBestWindow ? "is-best" : "",
+            cell.inBestWindow && !prev?.inBestWindow ? "best-start" : "",
+            cell.inBestWindow && !next?.inBestWindow ? "best-end" : "",
+            cell.inAvoidWindow && !cell.inBestWindow ? "is-avoid" : "",
+            cell.isNow ? "is-now" : ""
+          ]
+            .filter(Boolean)
+            .join(" ");
+          const rain = cell.probability !== null && cell.probability >= 20 ? `${Math.round(cell.probability)}%` : "";
+          return (
+            <li key={cell.time} className={classes}>
+              <span className="hc-time">{cell.isNow ? "Now" : cell.time.slice(0, 2)}</span>
+              <WeatherGlyph code={cell.code} isDay={cell.isDay} size={20} />
+              <strong className="hc-temp">{formatTemp(cell.temperature)}</strong>
+              <span className="hc-rain">
+                {rain ? (
+                  <>
+                    <Droplets size={11} aria-hidden="true" />
+                    {rain}
+                  </>
+                ) : null}
+              </span>
+              <span className="sr-only">
+                {cell.time}, {weatherCodeLabel(cell.code)}
+                {rain ? `, ${rain} chance of rain` : ""}
+                {cell.inBestWindow ? ", in the best window" : cell.inAvoidWindow ? ", better avoided" : ""}
+              </span>
+            </li>
+          );
+        })}
+      </ol>
+    </div>
+  );
+}
+
+/**
+ * The week at a glance: score chip, sky, rain chance and a temperature range bar on one shared scale,
+ * so days compare by eye. Tapping a row opens that day below.
+ */
+function WeekList({
+  forecast,
+  days,
+  bestDate,
+  selectedDate,
+  onPick
+}: {
+  forecast: OpenMeteoResponse;
+  days: ScoredDay[];
+  bestDate: string | null;
+  selectedDate: string;
+  onPick: (date: string) => void;
+}) {
+  const ranges = useMemo(() => dayRanges(forecast, days.map((day) => day.date)), [forecast, days]);
+  const scale = rangeScale(ranges);
+  return (
+    <ol className="week-list" aria-label="Pick a day">
+      {days.map((day, index) => {
+        const range = ranges[index];
+        const date = new Date(`${day.date}T12:00:00`);
+        const isBest = day.date === bestDate && days.length > 1;
+        const selected = day.date === selectedDate;
+        const span = scale ? scale.high - scale.low : 1;
+        const left = scale && range.min !== null ? ((range.min - scale.low) / span) * 100 : 0;
+        const width = scale && range.min !== null && range.max !== null ? Math.max(4, ((range.max - range.min) / span) * 100) : 0;
+        return (
+          <li key={day.date}>
+            <button
+              type="button"
+              className={`week-row ${statusClass(day.label)} ${selected ? "is-selected" : ""}`}
+              aria-pressed={selected}
+              aria-label={`${formatDayLong(day.date)}: ${day.label}, score ${day.score}${isBest ? ", best day" : ""}, ${weatherCodeLabel(range.code)}, ${formatTemp(range.min)} to ${formatTemp(range.max)}${range.rainChance !== null ? `, rain chance ${Math.round(range.rainChance)}%` : ""}`}
+              onClick={() => onPick(day.date)}
+            >
+              <span className="wr-day">
+                <strong>{index === 0 && day.fromTime ? "Today" : new Intl.DateTimeFormat("en", { weekday: "short" }).format(date)}</strong>
+                <span>{date.getDate()}</span>
+              </span>
+              <span className="wr-score">
+                <strong>{day.score}</strong>
+                <span>{shortLabel(day.label)}</span>
+              </span>
+              <span className="wr-sky">
+                <WeatherGlyph code={range.code} size={22} />
+                <span className="wr-rain">{range.rainChance !== null && range.rainChance >= 10 ? `${Math.round(range.rainChance)}%` : ""}</span>
+              </span>
+              <span className="wr-temps">
+                <span className="wr-min">{formatTemp(range.min)}</span>
+                <span className="wr-track" aria-hidden="true">
+                  {width ? <span className="wr-bar" style={{ left: `${left}%`, width: `${width}%` }} /> : null}
+                </span>
+                <span className="wr-max">{formatTemp(range.max)}</span>
+              </span>
+              <span className="wr-tags">
+                {isBest ? <span className="ds-best">Best</span> : null}
+                {day.air && day.air.aqi > 100 ? <span className="ds-air">AQI {day.air.aqi}</span> : null}
+              </span>
+            </button>
+          </li>
+        );
+      })}
+    </ol>
   );
 }
 
@@ -683,8 +1009,12 @@ function DayDetail({
   forecastElevation,
   high,
   rawUrl,
-  modelUrl
+  modelUrl,
+  forecast,
+  now
 }: {
+  forecast: OpenMeteoResponse;
+  now: string | null;
   day: ScoredDay;
   reasoning: string;
   forecastElevation?: number;
@@ -711,6 +1041,8 @@ function DayDetail({
           <span aria-hidden="true">/100</span>
         </p>
       </header>
+
+      <HourStrip forecast={forecast} day={day} now={now} />
 
       <div className="day-detail-grid">
         <div className="detail-block">
@@ -805,6 +1137,7 @@ function ForecastResults({
   forecast,
   activity,
   days,
+  range,
   selection,
   lastUpdated,
   stale,
@@ -819,6 +1152,7 @@ function ForecastResults({
   forecast: OpenMeteoResponse;
   activity: ActivityMode;
   days: ScoredDay[];
+  range: DateRangeSelection;
   selection: VariableSelection;
   lastUpdated: number | null;
   stale: boolean;
@@ -838,6 +1172,9 @@ function ForecastResults({
   const summary = summarizeScores(days);
   const best = summary.bestDay || days[0];
   const [pickedDate, setPickedDate] = useState<string | null>(null);
+  const [chartOverview, setChartOverview] = useState(true);
+  useLayoutEffect(() => setChartOverview(true), [range.id, range.startDate, range.endDate]);
+  const dates = useMemo(() => days.map((day) => day.date), [days]);
   const featured = days.find((day) => day.date === pickedDate) || best;
   const now = useMemo(() => buildNowcast(forecast), [forecast]);
   const explanations = useMemo(() => explainForecast(days, getActivityPreset(activity).label), [days, activity]);
@@ -849,6 +1186,11 @@ function ForecastResults({
     );
   }
   const featuredReasoning = explanations[days.indexOf(featured)]?.reasoning ?? featured.details;
+
+  function pickDay(date: string) {
+    setPickedDate(date);
+    setChartOverview(false);
+  }
 
   return (
     <div className={`results-content ${refreshing ? "is-refreshing" : ""}`} aria-busy={refreshing}>
@@ -866,32 +1208,12 @@ function ForecastResults({
             <span>{refreshing ? "Updating…" : `${stale ? "Offline copy ·" : "Updated"} ${formatSavedAt(lastUpdated)}`}</span>
           </p>
         </div>
-        <div className="daily-score-strip" role="group" aria-label="Pick a day">
-          {days.map((day) => {
-            const date = new Date(`${day.date}T12:00:00`);
-            const isBest = day.date === best.date && days.length > 1;
-            return (
-              <button
-                key={day.date}
-                type="button"
-                className={`daily-score ${statusClass(day.label)} ${day.date === featured.date ? "is-selected" : ""}`}
-                aria-pressed={day.date === featured.date}
-                aria-label={`${formatDayLong(day.date)}: ${day.label}, score ${day.score}${isBest ? ", best day" : ""}`}
-                onClick={() => setPickedDate(day.date)}
-              >
-                <span className="ds-day">{new Intl.DateTimeFormat("en", { weekday: "short" }).format(date)}</span>
-                <span className="ds-date">{date.getDate()}</span>
-                <strong>{day.score}</strong>
-                <small>{shortLabel(day.label)}</small>
-                {day.air && day.air.aqi > 100 ? <span className="ds-air">AQI {day.air.aqi}</span> : null}
-                {isBest ? <span className="ds-best">Best</span> : null}
-              </button>
-            );
-          })}
-        </div>
+        <WeekList forecast={forecast} days={days} bestDate={best?.date ?? null} selectedDate={featured.date} onPick={pickDay} />
       </section>
 
       <DayDetail
+        forecast={forecast}
+        now={clock}
         day={featured}
         reasoning={featuredReasoning}
         forecastElevation={forecast.elevation}
@@ -906,7 +1228,15 @@ function ForecastResults({
 
       <WhenVisible placeholder={<div className="chart-skeleton">Charts load when you scroll here</div>}>
         <Suspense fallback={<div className="chart-skeleton">Loading charts…</div>}>
-          <WeatherCharts forecast={chartForecast} selection={chartSelection} />
+          <WeatherCharts
+            forecast={chartForecast}
+            selection={chartSelection}
+            dates={dates}
+            selectedDate={pickedDate}
+            overview={chartOverview}
+            onDayChange={pickDay}
+            onOverview={() => setChartOverview(true)}
+          />
         </Suspense>
       </WhenVisible>
     </div>
@@ -940,6 +1270,18 @@ export default function OutdoorPlanner() {
   const [lastUpdated, setLastUpdated] = useState<number | null>(null);
   const [stale, setStale] = useState(false);
   const [recentLocations, setRecentLocations] = useState<RecentLocation[]>([]);
+  const [placeName, setPlaceName] = useState<string | null>(null);
+  const [online, setOnline] = useState(true);
+  useEffect(() => {
+    const update = () => setOnline(navigator.onLine !== false);
+    update();
+    window.addEventListener("online", update);
+    window.addEventListener("offline", update);
+    return () => {
+      window.removeEventListener("online", update);
+      window.removeEventListener("offline", update);
+    };
+  }, []);
   const [shareStatus, setShareStatus] = useState("");
   // The map is the heaviest thing on a 3G link, so it stays closed whenever we already know a place.
   // It starts closed on server and client alike (hydration does not patch class names), then opens
@@ -953,15 +1295,16 @@ export default function OutdoorPlanner() {
   // Returning users see the weather first; the full form only opens by default for first-time users.
   const [formOpen, setFormOpen] = useState(false);
   useEffect(() => {
-    if (!initial.coordinates) {
-      setMapOpen(true);
-      setFormOpen(true);
-    }
+    // First-time users get search + "my location" first; the map is one tap away, not a default download.
+    if (!initial.coordinates) setFormOpen(true);
   }, []);
   const [splitError, setSplitError] = useState("");
 
   useEffect(() => {
-    setRecentLocations(getRecentLocations());
+    const recents = getRecentLocations();
+    setRecentLocations(recents);
+    const match = initial.coordinates ? recents.find((recent) => sameCoords(recent, initial.coordinates)) : null;
+    if (match && !/^-?\d/.test(match.label)) setPlaceName(match.label);
   }, []);
 
   useEffect(() => {
@@ -989,6 +1332,8 @@ export default function OutdoorPlanner() {
     }
   }, [activity]);
 
+  const placeNameRef = useRef(placeName);
+  placeNameRef.current = placeName;
   const coordinatesRef = useRef(coordinates);
   coordinatesRef.current = coordinates;
 
@@ -997,7 +1342,9 @@ export default function OutdoorPlanner() {
    * through here, and every display is re-derived from `next`. The field the user is
    * typing in is left alone so the caret never jumps.
    */
-  function setSelectedLocation(next: Coordinates, source: LocationSource = "other") {
+  function setSelectedLocation(next: Coordinates, source: LocationSource = "other", name?: string) {
+    if (!sameCoords(next, coordinatesRef.current)) setPlaceName(name ?? null);
+    else if (name) setPlaceName(name);
     setCoordinates(next);
     setCenter(next);
     if (source !== "combined") setCoordinateText(formatCoordinates(next));
@@ -1007,7 +1354,7 @@ export default function OutdoorPlanner() {
     }
     setCoordinateError("");
     setSplitError("");
-    if (source !== "combined" && source !== "split") setRecentLocations(addRecentLocation(next));
+    if (source !== "combined" && source !== "split") setRecentLocations(addRecentLocation(next, name));
   }
 
   async function requestForecast(nextCoordinates = coordinates, forceRefresh = false, scroll = true) {
@@ -1034,29 +1381,30 @@ export default function OutdoorPlanner() {
     setNotice("");
     setShareStatus("");
 
-    if (!forceRefresh) {
-      const cached = getCachedForecast(cacheKey);
-      if (cached) {
-        setForecast(cached.data);
-        setLastUpdated(cached.savedAt);
-        setStale(false);
-        setNotice("Loaded a recent cached forecast.");
-        if (scroll) requestAnimationFrame(() => resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
-        return;
-      }
-    }
-
-    // Show the last saved forecast for this place right away (marked as an offline copy) while the network catches up.
-    if (!forceRefresh) {
-      const previous = getCachedForecast(cacheKey, true);
-      if (previous) {
-        setForecast(previous.data);
-        setLastUpdated(previous.savedAt);
-        setStale(true);
-      }
-    }
-
     abortRef.current?.abort();
+    abortRef.current = null;
+    const saved = getCompatibleForecast(request);
+    const offline = navigator.onLine === false;
+    const fresh = saved !== null && isForecastFresh(saved);
+    const useSavedOnly = offline || (fresh && !forceRefresh);
+
+    if (saved) {
+      setForecast(saved.data);
+      setLastUpdated(saved.savedAt);
+      setStale(offline || !fresh);
+      if (scroll && !forceRefresh) requestAnimationFrame(() => resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
+    }
+    if (useSavedOnly) {
+      setLoading(false);
+      if (!saved) {
+        setForecast(null);
+        setError("No saved forecast covers this place and range. Connect to download it.");
+      } else {
+        setNotice(offline ? "Showing a saved forecast." : "Loaded a recent saved forecast.");
+      }
+      return;
+    }
+
     const controller = new AbortController();
     abortRef.current = controller;
     let timedOut = false;
@@ -1067,19 +1415,16 @@ export default function OutdoorPlanner() {
     setLoading(true);
     try {
       const data = await fetchOpenMeteoForecast(request, controller.signal);
+      if (abortRef.current !== controller || controller.signal.aborted) return;
       setCachedForecast(cacheKey, data);
       setForecast(data);
       setLastUpdated(Date.now());
       setStale(false);
-      setRecentLocations(addRecentLocation(nextCoordinates));
-      if (scroll) requestAnimationFrame(() => resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
+      setRecentLocations(addRecentLocation(nextCoordinates, placeNameRef.current ?? undefined));
+      if (scroll && (!saved || forceRefresh)) requestAnimationFrame(() => resultsRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }));
     } catch (fetchError) {
-      if (fetchError instanceof DOMException && fetchError.name === "AbortError" && !timedOut) return;
-      const displayError =
-        fetchError instanceof DOMException && fetchError.name === "AbortError" && timedOut
-          ? new OpenMeteoError("Forecast request timed out. Try again, or use the last cached forecast if available.")
-          : fetchError;
-      const staleCache = getCachedForecast(cacheKey, true);
+      if (abortRef.current !== controller || (controller.signal.aborted && !timedOut)) return;
+      const staleCache = getCompatibleForecast(request);
       if (staleCache) {
         setForecast(staleCache.data);
         setLastUpdated(staleCache.savedAt);
@@ -1087,12 +1432,14 @@ export default function OutdoorPlanner() {
         setNotice("Network failed, so the last cached forecast is shown.");
       } else {
         setForecast(null);
-        setError(displayError instanceof OpenMeteoError ? displayError.message : "Could not load the forecast.");
+        setError(timedOut ? "Forecast request timed out. Try again." : fetchError instanceof OpenMeteoError ? fetchError.message : "Could not load the forecast.");
       }
     } finally {
       window.clearTimeout(timeoutId);
-      if (abortRef.current === controller) abortRef.current = null;
-      setLoading(false);
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+        setLoading(false);
+      }
     }
   }
 
@@ -1110,7 +1457,7 @@ export default function OutdoorPlanner() {
         };
         if (auto && next.lat === 0 && next.lng === 0) {
           autoFetchRef.current = false;
-          setNotice("Browser location was unavailable. Enter coordinates or tap the map.");
+          setNotice("Browser location was unavailable. Search for a place instead.");
           return;
         }
         setSelectedLocation(next);
@@ -1122,7 +1469,7 @@ export default function OutdoorPlanner() {
       },
       (geoError) => {
         autoFetchRef.current = false;
-        setNotice(geoError.code === geoError.PERMISSION_DENIED ? "Location permission was denied. Enter coordinates or tap the map." : "Could not get browser location.");
+        setNotice(geoError.code === geoError.PERMISSION_DENIED ? "Location permission was denied. Search for a place instead." : "Could not get browser location.");
       },
       { enableHighAccuracy: false, maximumAge: 10 * 60 * 1000, timeout: 10000 }
     );
@@ -1181,14 +1528,19 @@ export default function OutdoorPlanner() {
     return () => window.clearTimeout(handle);
   }, [settingsKey, hasForecast]);
 
+  // Coming back online with an offline copy on screen: refresh quietly.
+  useEffect(() => {
+    if (online && stale && coordinates && !loading) void requestForecast(coordinates, true, false);
+  }, [online]);
+
   function commitRecent() {
-    if (coordinates) setRecentLocations(addRecentLocation(coordinates));
+    if (coordinates) setRecentLocations(addRecentLocation(coordinates, placeName ?? undefined));
   }
 
   const scoredDays = useMemo(() => {
     if (!forecast) return [];
-    const dates = filterDatesForRange(forecastDates(forecast), range, new Date(), weekend);
-    return scoreForecast(forecast, activity, dates);
+    const dates = filterDatesForRange(forecastDates(forecast), range, forecastLocalDate(forecast), weekend);
+    return dates.length ? scoreForecast(forecast, activity, dates) : [];
   }, [forecast, activity, range.id, range.startDate, range.endDate, weekend]);
 
   // High point (summit, pass): a second forecast downscaled to that elevation, fetched only when set.
@@ -1206,23 +1558,21 @@ export default function OutdoorPlanner() {
       elevation: highPoint
     };
     const key = makeForecastCacheKey(request);
-    const cached = getCachedForecast(key);
-    if (cached) {
-      setHighForecast(cached.data);
-      return undefined;
-    }
+    const cached = getCompatibleForecast(request);
+    setHighForecast(cached?.data ?? null);
+    if (!online || navigator.onLine === false || (cached && isForecastFresh(cached))) return undefined;
     const controller = new AbortController();
     fetchOpenMeteoForecast(request, controller.signal)
       .then((data) => {
+        if (controller.signal.aborted) return;
         setCachedForecast(key, data);
         setHighForecast(data);
       })
       .catch(() => {
-        const stale = getCachedForecast(key, true);
-        setHighForecast(stale ? stale.data : null);
+        // Keep the saved forecast if the connection fails.
       });
     return () => controller.abort();
-  }, [forecast, highPoint, coordinates?.lat, coordinates?.lng]);
+  }, [forecast, highPoint, coordinates?.lat, coordinates?.lng, activity, range.id, selection, online]);
 
   // Air quality: a second, small request. City mode asks for the pollutant breakdown too.
   const [air, setAir] = useState<OpenMeteoResponse | null>(null);
@@ -1241,9 +1591,11 @@ export default function OutdoorPlanner() {
     }
     // Show the last saved reading for this place while the network catches up; never another place's air.
     setAir(getCachedForecast(key, true)?.data ?? null);
+    if (!online || navigator.onLine === false) return undefined;
     const controller = new AbortController();
     fetchAirQuality(url, controller.signal)
       .then((data) => {
+        if (controller.signal.aborted) return;
         setCachedForecast(key, data);
         setAir(data);
       })
@@ -1251,7 +1603,7 @@ export default function OutdoorPlanner() {
         // Air quality is an extra layer: the weather plan still works without it.
       });
     return () => controller.abort();
-  }, [forecast, coordinates?.lat, coordinates?.lng, fullAir]);
+  }, [forecast, coordinates?.lat, coordinates?.lng, fullAir, online]);
 
   const plannedDays = useMemo(
     () => applyAirToDays(scoredDays, air, activity, { now: forecast ? locationNow(forecast) : null, highPoint }),
@@ -1299,6 +1651,7 @@ export default function OutdoorPlanner() {
           <span>Trailwise</span>
         </a>
         <div className="topbar-actions">
+          <ThemeToggle />
           <button type="button" className="icon-text-button" onClick={shareForecast} disabled={!coordinates}>
             <Share2 size={17} aria-hidden="true" />
             <span>Share</span>
@@ -1306,12 +1659,19 @@ export default function OutdoorPlanner() {
         </div>
       </header>
 
+      {!online ? (
+        <p className="offline-banner" role="status">
+          <WifiOff size={16} aria-hidden="true" />
+          You are offline. Showing what was saved on this device; it refreshes when you reconnect.
+        </p>
+      ) : null}
+
       {coordinates ? (
         <section className="plan-bar" aria-label="Current plan">
           <button type="button" className="plan-bar-summary" onClick={() => setFormOpen((open) => !open)} aria-expanded={formOpen} aria-controls="plan-form">
             <MapPin size={16} aria-hidden="true" />
             <span className="plan-bar-text">
-              <strong>{formatCoordinates(coordinates)}</strong>
+              <strong>{placeName ?? formatCoordinates(coordinates)}</strong>
               <span>
                 {getActivityPreset(activity).label} · {dateRangeOptions.find((option) => option.id === range.id)?.label ?? "Custom"}
               </span>
@@ -1357,6 +1717,32 @@ export default function OutdoorPlanner() {
               <span>Location</span>
             </div>
             <div className="coordinate-row">
+              <PlaceSearch
+                onPick={(place) => {
+                  setSelectedLocation(place, "other", place.name);
+                  // A named place is a clear intent: go straight to the plan.
+                  if (!forecast) {
+                    void requestForecast(place);
+                    setFormOpen(false);
+                  }
+                }}
+              />
+              <button type="button" className="icon-button" onClick={() => requestLocation(false)} aria-label="Use my location" title="Use my location">
+                <LocateFixed size={18} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                className={`icon-button ${mapOpen ? "is-active" : ""}`}
+                onClick={() => setMapOpen((open) => !open)}
+                aria-pressed={mapOpen}
+                aria-label={mapOpen ? "Hide map" : "Pick on map"}
+                title={mapOpen ? "Hide map" : "Pick on map (uses more data)"}
+              >
+                <MapIcon size={18} aria-hidden="true" />
+              </button>
+            </div>
+            <details className="more-location">
+              <summary>Coordinates or a map link</summary>
               <label className="coordinate-input">
                 <span className="sr-only">Coordinates or map link</span>
                 <input
@@ -1369,29 +1755,13 @@ export default function OutdoorPlanner() {
                     if (coordinates) setCoordinateText(formatCoordinates(coordinates));
                     commitRecent();
                   }}
-                  placeholder="Paste coordinates or a map link"
+                  placeholder="35.6892, 51.389 or a Google Maps link"
                   inputMode="text"
                   aria-invalid={Boolean(coordinateError)}
                   aria-describedby={coordinateError ? "coordinate-error" : undefined}
                 />
               </label>
-              <button type="button" className="icon-button" onClick={() => requestLocation(false)} aria-label="Use my location" title="Use my location">
-                <LocateFixed size={18} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                className={`icon-button ${mapOpen ? "is-active" : ""}`}
-                onClick={() => setMapOpen((open) => !open)}
-                aria-pressed={mapOpen}
-                aria-label={mapOpen ? "Hide map" : "Pick on map"}
-                title={mapOpen ? "Hide map" : "Pick on map (uses more data)"}
-              >
-                <MapPin size={18} aria-hidden="true" />
-              </button>
-            </div>
-            {coordinateError ? <p id="coordinate-error" className="error-text">{coordinateError}</p> : null}
-            <details className="more-location">
-              <summary>Enter latitude and longitude separately</summary>
+              {coordinateError ? <p id="coordinate-error" className="error-text">{coordinateError}</p> : null}
             <div className="split-inputs two">
               <label>
                 <span>Latitude</span>
@@ -1444,7 +1814,7 @@ export default function OutdoorPlanner() {
                 {recentLocations
                   .filter((recent) => !(recent.lat === 0 && recent.lng === 0) && !sameCoords(recent, coordinates))
                   .map((recent) => (
-                  <button key={`${recent.lat}-${recent.lng}-${recent.savedAt}`} type="button" onClick={() => setSelectedLocation(recent)}>
+                  <button key={`${recent.lat}-${recent.lng}-${recent.savedAt}`} type="button" onClick={() => setSelectedLocation(recent, "other", /^-?\d/.test(recent.label) ? undefined : recent.label)}>
                     {recent.label}
                   </button>
                 ))}
@@ -1505,6 +1875,7 @@ export default function OutdoorPlanner() {
             forecast={forecast}
             activity={activity}
             days={plannedDays}
+            range={range}
             air={air}
             selection={selection}
             lastUpdated={lastUpdated}
@@ -1520,7 +1891,7 @@ export default function OutdoorPlanner() {
           <section className="empty-results">
             <div>
               <p className="eyebrow">Ready when you are</p>
-              <h2>{coordinates ? "Location set. Check the plan." : "Start by tapping the map"}</h2>
+              <h2>{coordinates ? "Location set. Check the plan." : "Start by searching for a place"}</h2>
               <p>You will get a score for each day, the best hours to go, risks and gear to bring.</p>
             </div>
             <MapPin size={22} aria-hidden="true" />

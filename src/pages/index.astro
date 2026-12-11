@@ -12,19 +12,44 @@ import "../styles/global.css";
       name="description"
       content="A fast outdoor weather decision assistant for hiking, trekking, camping, fishing, and custom plans."
     />
-    <meta name="theme-color" content="#123b2f" />
+    <meta name="theme-color" content="#123b2f" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#0f1714" media="(prefers-color-scheme: dark)" />
+    <!-- Apply the saved theme before first paint, so dark mode never flashes white. -->
+    <script is:inline>
+      try {
+        var t = localStorage.getItem("trailwise:theme");
+        if (t === "light" || t === "dark") document.documentElement.dataset.theme = t;
+      } catch (e) {}
+    </script>
+    {import.meta.env.DEV ? (
+      <script is:inline>
+        // Run from the page itself so an older worker cannot serve a cached copy of this script.
+        if ("serviceWorker" in navigator) {
+          const workers = navigator.serviceWorker;
+          const scriptUrl = new URL("/sw.js", window.location.href).href;
+          const isTrailwiseWorker = (worker) => worker?.scriptURL === scriptUrl;
+
+          workers.getRegistration().then(async (registration) => {
+            if (!registration || ![registration.active, registration.waiting, registration.installing].some(isTrailwiseWorker)) return;
+            const removed = await registration.unregister();
+            if (removed && isTrailwiseWorker(workers.controller)) window.location.reload();
+          }).catch(() => undefined);
+        }
+      </script>
+    ) : (
+      <script is:inline>
+        if ("serviceWorker" in navigator) {
+          window.addEventListener("load", () => {
+            navigator.serviceWorker.register("/sw.js").catch(() => undefined);
+          });
+        }
+      </script>
+    )}
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" href="/icons/icon.svg" />
     <title>Trailwise Weather Planner</title>
   </head>
   <body>
     <OutdoorPlanner client:load />
-    <script>
-      if ("serviceWorker" in navigator) {
-        window.addEventListener("load", () => {
-          navigator.serviceWorker.register("/sw.js").catch(() => undefined);
-        });
-      }
-    </script>
   </body>
 </html>

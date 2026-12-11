@@ -5,7 +5,7 @@ import { getVariable, normalizeSelection } from "./weatherVariableRegistry";
 /** Variables the "Now" view and the scoring engine always need, whatever the user selected. */
 const CORE_VARIABLES: VariableSelection = {
   current: ["temperature_2m", "apparent_temperature", "precipitation", "weather_code", "wind_speed_10m", "wind_gusts_10m"],
-  hourly: ["precipitation", "precipitation_probability", "weather_code", "is_day"],
+  hourly: ["temperature_2m", "precipitation", "precipitation_probability", "weather_code", "is_day"],
   daily: []
 };
 

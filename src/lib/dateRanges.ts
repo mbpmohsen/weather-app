@@ -1,4 +1,4 @@
-import type { DateRangeSelection } from "./types";
+import type { DateRangeSelection, OpenMeteoResponse } from "./types";
 
 export const dateRangeOptions: Array<{ id: DateRangeSelection["id"]; label: string; forecastDays: number }> = [
   { id: "today", label: "Today", forecastDays: 1 },
@@ -20,10 +20,23 @@ function ymd(date: Date): string {
   return `${year}-${month}-${day}`;
 }
 
-function addDays(date: Date, days: number): Date {
-  const copy = new Date(date);
-  copy.setDate(copy.getDate() + days);
-  return copy;
+export function forecastLocalDate(forecast: OpenMeteoResponse, now = new Date()): string {
+  if (forecast.timezone) {
+    try {
+      return new Intl.DateTimeFormat("sv-SE", { timeZone: forecast.timezone, year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
+    } catch {
+      // Older cached forecasts can use a timezone abbreviation instead of an IANA zone.
+    }
+  }
+  const offset = forecast.utc_offset_seconds;
+  return typeof offset === "number" ? new Date(now.getTime() + offset * 1000).toISOString().slice(0, 10) : ymd(now);
+}
+
+export function forecastDates(forecast: OpenMeteoResponse): string[] {
+  const daily = (forecast.daily?.time ?? []) as string[];
+  if (daily.length) return daily;
+  const hourly = (forecast.hourly?.time ?? []) as string[];
+  return [...new Set(hourly.map((time) => time.slice(0, 10)))];
 }
 
 export type WeekendPreset = "thu-fri" | "fri-sat" | "sat-sun";
@@ -50,20 +63,23 @@ export function defaultWeekend(timeZone = Intl.DateTimeFormat().resolvedOptions(
 export function filterDatesForRange(
   dates: string[],
   range: DateRangeSelection,
-  now = new Date(),
+  now: Date | string = new Date(),
   weekend: WeekendPreset = defaultWeekend()
 ): string[] {
-  if (range.id === "next7" || range.id === "next16") return dates;
+  const today = typeof now === "string" ? now : ymd(now);
+  if (range.id === "next7" || range.id === "next16") {
+    return dates.filter((date) => date >= today).slice(0, forecastDaysForRange(range));
+  }
 
   if (range.id === "today") {
-    const today = ymd(now);
-    return dates.filter((date) => date === today).length ? dates.filter((date) => date === today) : dates.slice(0, 1);
+    return dates.filter((date) => date === today);
   }
 
   if (range.id === "tomorrow") {
-    const tomorrow = ymd(addDays(now, 1));
-    const matched = dates.filter((date) => date === tomorrow);
-    return matched.length ? matched : dates.slice(1, 2);
+    const next = new Date(`${today}T00:00:00Z`);
+    next.setUTCDate(next.getUTCDate() + 1);
+    const tomorrow = next.toISOString().slice(0, 10);
+    return dates.filter((date) => date === tomorrow);
   }
 
   if (range.id === "custom" && range.startDate && range.endDate) {
@@ -72,12 +88,12 @@ export function filterDatesForRange(
 
   if (range.id === "weekend") {
     const weekendDays = weekendPresets.find((preset) => preset.id === weekend)?.days ?? [6, 0];
-    const weekendDates = dates.filter((date) => {
+    return dates.filter((date) => {
+      if (date < today) return false;
       const [year, month, day] = date.split("-").map(Number);
       const weekday = new Date(year, month - 1, day).getDay();
       return weekendDays.includes(weekday);
-    });
-    return weekendDates.length ? weekendDates.slice(0, 2) : dates.slice(0, 2);
+    }).slice(0, 2);
   }
 
   return dates;

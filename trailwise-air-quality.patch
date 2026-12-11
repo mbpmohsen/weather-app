@@ -1,0 +1,1103 @@
+diff --git a/src/components/OutdoorPlanner.tsx b/src/components/OutdoorPlanner.tsx
+index 55bd2fa..8805a29 100644
+--- a/src/components/OutdoorPlanner.tsx
++++ b/src/components/OutdoorPlanner.tsx
+@@ -20,7 +20,9 @@ import {
+   Tent,
+   Umbrella,
+   ExternalLink,
+-  Layers
++  Layers,
++  Building2,
++  Wind
+ } from "lucide-preact";
+ import type { ComponentChildren } from "preact";
+ import { lazy, Suspense } from "preact/compat";
+@@ -33,7 +35,8 @@ import { buildModelComparisonUrl, compareModelsForDate, type ModelAgreement } fr
+ import { explainForecast } from "../lib/explanationEngine";
+ import { buildNowcast, withCoreVariables, type Nowcast } from "../lib/nowcast";
+ import { buildForecastUrl, fetchOpenMeteoForecast, OpenMeteoError } from "../lib/openMeteoClient";
+-import { scoreForecast, summarizeScores } from "../lib/scoringEngine";
++import { locationNow, scoreForecast, summarizeScores } from "../lib/scoringEngine";
++import { airOutlook, applyAirToDays, buildAirNow, buildAirQualityUrl, fetchAirQuality, mergeAirIntoForecast, type AirNow } from "../lib/airQuality";
+ import type { ActivityMode, Coordinates, DateRangeSelection, ForecastRequest, OpenMeteoResponse, ScoredDay, VariableSelection, VariableScope } from "../lib/types";
+ import {
+   addRecentLocation,
+@@ -66,6 +69,7 @@ const iconByMode = {
+   trekking: Navigation,
+   camping: Tent,
+   fishing: Fish,
++  city: Building2,
+   custom: SlidersHorizontal
+ };
+ 
+@@ -455,6 +459,73 @@ function formatReading(value: number | null, unit: string): string {
+   return value === null ? "–" : `${Math.round(value)}${unit}`;
+ }
+ 
++function AirCard({ air, full, outlook }: { air: AirNow; full: boolean; outlook: string | null }) {
++  const top = Math.max(150, ...air.hours.map((hour) => hour.aqi ?? 0));
++  const trendText = air.trend === "rising" ? "rising" : air.trend === "falling" ? "falling" : air.trend === "steady" ? "steady" : null;
++  return (
++    <section className={`air-card aqi-${air.category.level}`} aria-labelledby="air-heading">
++      <div className="air-main">
++        <p className="eyebrow">Air quality now</p>
++        <h2 id="air-heading">
++          <Wind size={22} aria-hidden="true" />
++          AQI {air.aqi}
++          <span className="air-label">{air.category.short}</span>
++        </h2>
++        <p className="air-headline">{air.headline}</p>
++        <p className="air-details">
++          {air.pm25 !== null ? `PM2.5 ${Math.round(air.pm25)} μg/m³${trendText ? `, ${trendText}` : ""}` : null}
++          {air.mainPollutant ? ` · Main pollutant ${air.mainPollutant}` : ""}
++        </p>
++        {full ? <p className="air-advice">{air.category.advice}</p> : null}
++      </div>
++      <ol className="air-timeline" aria-label={`Air quality over the next ${air.hours.length} hours`}>
++        {air.hours.map((hour, index) => (
++          <li key={`${hour.time}-${index}`} className={hour.level ? `aqi-${hour.level}` : ""}>
++            <span className="air-bar" style={{ height: `${Math.max(8, ((hour.aqi ?? 0) / top) * 100)}%` }} aria-hidden="true" />
++            <span className="air-hour" aria-hidden="true">
++              {index % 3 === 0 ? hour.time.slice(0, 2) : ""}
++            </span>
++            <span className="sr-only">
++              {hour.time}: AQI {hour.aqi ?? "unknown"}
++            </span>
++          </li>
++        ))}
++      </ol>
++      {full ? (
++        <details className="air-more">
++          <summary>Pollutants and outlook</summary>
++          {air.pollutants.length ? (
++            <table>
++              <thead>
++                <tr>
++                  <th scope="col">Pollutant</th>
++                  <th scope="col">Level</th>
++                  <th scope="col">AQI</th>
++                </tr>
++              </thead>
++              <tbody>
++                {air.pollutants.map((item) => (
++                  <tr key={item.key}>
++                    <th scope="row">{item.label}</th>
++                    <td>
++                      {Math.round((item.value ?? 0) * 10) / 10} {item.unit}
++                    </td>
++                    <td>{item.aqi === null ? "–" : Math.round(item.aqi)}</td>
++                  </tr>
++                ))}
++              </tbody>
++            </table>
++          ) : null}
++          {air.dust !== null && air.dust >= 50 ? <p>Dust: {Math.round(air.dust)} μg/m³ near the ground. Expect hazy, gritty air.</p> : null}
++          {air.haze !== null && air.haze >= 0.5 ? <p>Haze: the whole air column is murky (optical depth {air.haze.toFixed(1)}), so views will be poor.</p> : null}
++          {outlook ? <p>{outlook}</p> : null}
++          <p className="muted">Modelled by CAMS on a coarse grid, not measured at a station. Trust the trend more than the exact number.</p>
++        </details>
++      ) : null}
++    </section>
++  );
++}
++
+ function NowCard({ now }: { now: Nowcast }) {
+   const maxRain = Math.max(1, ...now.hours.map((hour) => hour.precipitation));
+   return (
+@@ -712,6 +783,13 @@ function DayDetail({
+ 
+       <p className="detail-footer">
+         {typeof forecastElevation === "number" ? <span>Forecast for {Math.round(forecastElevation).toLocaleString("en")} m</span> : null}
++        {day.air ? (
++          <span>
++            Air: AQI {day.air.aqi} · {day.air.label}
++          </span>
++        ) : day.air === null ? (
++          <span>No air-quality data this far ahead</span>
++        ) : null}
+         {rawUrl ? (
+           <a href={rawUrl} target="_blank" rel="noopener noreferrer">
+             See raw data on Open-Meteo <ExternalLink size={14} aria-hidden="true" />
+@@ -735,7 +813,8 @@ function ForecastResults({
+   highForecast,
+   highPoint,
+   rawUrl,
+-  modelUrl
++  modelUrl,
++  air
+ }: {
+   forecast: OpenMeteoResponse;
+   activity: ActivityMode;
+@@ -749,7 +828,13 @@ function ForecastResults({
+   highPoint: number | null;
+   rawUrl: string | null;
+   modelUrl: string | null;
++  air: OpenMeteoResponse | null;
+ }) {
++  const clock = useMemo(() => locationNow(forecast), [forecast]);
++  const airNow = useMemo(() => (air ? buildAirNow(air, clock) : null), [air, clock]);
++  const outlook = useMemo(() => airOutlook(forecast, clock), [forecast, clock]);
++  const chartForecast = useMemo(() => mergeAirIntoForecast(forecast, air), [forecast, air]);
++  const chartSelection = useMemo(() => (air ? { ...selection, hourly: [...selection.hourly, "us_aqi", "pm2_5"] } : selection), [selection, air]);
+   const summary = summarizeScores(days);
+   const best = summary.bestDay || days[0];
+   const [pickedDate, setPickedDate] = useState<string | null>(null);
+@@ -767,7 +852,9 @@ function ForecastResults({
+ 
+   return (
+     <div className={`results-content ${refreshing ? "is-refreshing" : ""}`} aria-busy={refreshing}>
++      {activity === "city" && airNow ? <AirCard air={airNow} full outlook={outlook} /> : null}
+       {now ? <NowCard now={now} /> : null}
++      {activity !== "city" && airNow ? <AirCard air={airNow} full={false} outlook={null} /> : null}
+ 
+       <section className="days-section" aria-labelledby="days-heading">
+         <div className="section-row">
+@@ -796,6 +883,7 @@ function ForecastResults({
+                 <span className="ds-date">{date.getDate()}</span>
+                 <strong>{day.score}</strong>
+                 <small>{shortLabel(day.label)}</small>
++                {day.air && day.air.aqi > 100 ? <span className="ds-air">AQI {day.air.aqi}</span> : null}
+                 {isBest ? <span className="ds-best">Best</span> : null}
+               </button>
+             );
+@@ -818,7 +906,7 @@ function ForecastResults({
+ 
+       <WhenVisible placeholder={<div className="chart-skeleton">Charts load when you scroll here</div>}>
+         <Suspense fallback={<div className="chart-skeleton">Loading charts…</div>}>
+-          <WeatherCharts forecast={forecast} selection={selection} />
++          <WeatherCharts forecast={chartForecast} selection={chartSelection} />
+         </Suspense>
+       </WhenVisible>
+     </div>
+@@ -1136,6 +1224,40 @@ export default function OutdoorPlanner() {
+     return () => controller.abort();
+   }, [forecast, highPoint, coordinates?.lat, coordinates?.lng]);
+ 
++  // Air quality: a second, small request. City mode asks for the pollutant breakdown too.
++  const [air, setAir] = useState<OpenMeteoResponse | null>(null);
++  const fullAir = activity === "city";
++  useEffect(() => {
++    if (!forecast || !coordinates) {
++      setAir(null);
++      return undefined;
++    }
++    const url = buildAirQualityUrl(coordinates.lat, coordinates.lng, fullAir);
++    const key = `air|${url}`;
++    const fresh = getCachedForecast(key);
++    if (fresh) {
++      setAir(fresh.data);
++      return undefined;
++    }
++    // Show the last saved reading for this place while the network catches up; never another place's air.
++    setAir(getCachedForecast(key, true)?.data ?? null);
++    const controller = new AbortController();
++    fetchAirQuality(url, controller.signal)
++      .then((data) => {
++        setCachedForecast(key, data);
++        setAir(data);
++      })
++      .catch(() => {
++        // Air quality is an extra layer: the weather plan still works without it.
++      });
++    return () => controller.abort();
++  }, [forecast, coordinates?.lat, coordinates?.lng, fullAir]);
++
++  const plannedDays = useMemo(
++    () => applyAirToDays(scoredDays, air, activity, { now: forecast ? locationNow(forecast) : null, highPoint }),
++    [scoredDays, air, activity, forecast, highPoint]
++  );
++
+   const highDays = useMemo(() => {
+     if (!highForecast) return [];
+     return scoreForecast(highForecast, activity, scoredDays.map((day) => day.date));
+@@ -1382,7 +1504,8 @@ export default function OutdoorPlanner() {
+           <ForecastResults
+             forecast={forecast}
+             activity={activity}
+-            days={scoredDays}
++            days={plannedDays}
++            air={air}
+             selection={selection}
+             lastUpdated={lastUpdated}
+             stale={stale}
+@@ -1409,7 +1532,7 @@ export default function OutdoorPlanner() {
+         <a href="https://open-meteo.com/" target="_blank" rel="noopener noreferrer">
+           Open-Meteo.com
+         </a>{" "}
+-        (CC BY 4.0) · Map © OpenStreetMap contributors
++        (CC BY 4.0) · Air quality by CAMS ENSEMBLE via Open-Meteo · Map © OpenStreetMap contributors
+       </footer>
+     </main>
+   );
+diff --git a/src/lib/activityPresets.ts b/src/lib/activityPresets.ts
+index bcff604..65eaf9a 100644
+--- a/src/lib/activityPresets.ts
++++ b/src/lib/activityPresets.ts
+@@ -132,6 +132,13 @@ export const activityPresets: Record<ActivityMode, ActivityPreset> = {
+       ]
+     )
+   },
++  city: {
++    id: "city",
++    label: "City",
++    shortLabel: "City",
++    description: "Everyday use in town: air quality first, then rain, wind, temperature and UV. Evening hours count.",
++    recommended: selection(commonCurrent, commonHourly.concat("uv_index"), commonDaily)
++  },
+   custom: {
+     id: "custom",
+     label: "Custom",
+diff --git a/src/lib/airQuality.test.ts b/src/lib/airQuality.test.ts
+new file mode 100644
+index 0000000..d02c93f
+--- /dev/null
++++ b/src/lib/airQuality.test.ts
+@@ -0,0 +1,153 @@
++import { describe, expect, it } from "vitest";
++import { airForDate, airImpact, airOutlook, applyAirToDays, aqiCategory, buildAirNow, buildAirQualityUrl, mergeAirIntoForecast } from "./airQuality";
++import { scoreForecast } from "./scoringEngine";
++import type { OpenMeteoResponse, ScoredDay } from "./types";
++
++const date = "2026-11-15";
++const time = Array.from({ length: 48 }, (_, i) => `${i < 24 ? date : "2026-11-16"}T${`${i % 24}`.padStart(2, "0")}:00`);
++
++function air(aqi: (index: number) => number, current: Record<string, number | string> = {}): OpenMeteoResponse {
++  return {
++    latitude: 35.83,
++    longitude: 50.99,
++    current: { time: `${date}T09:00`, ...current },
++    hourly: { time, us_aqi: time.map((_, i) => aqi(i)), pm2_5: time.map((_, i) => aqi(i) / 3) }
++  };
++}
++
++function day(score: number, activity: ScoredDay["activity"] = "hiking"): ScoredDay {
++  return { date, activity, score, label: "Excellent", positiveFactors: [], warnings: [], severeRisks: [], risks: [], bestWindow: null, avoidWindow: null, gear: ["Water"], summary: "Looks excellent.", details: "" };
++}
++
++describe("air quality request", () => {
++  it("asks for three variables in the light request and local time", () => {
++    const url = new URL(buildAirQualityUrl(35.8327, 50.9915));
++    expect(url.host).toBe("air-quality-api.open-meteo.com");
++    expect(url.searchParams.get("hourly")).toBe("us_aqi,pm2_5,dust");
++    expect(url.searchParams.get("timezone")).toBe("auto");
++    expect(url.searchParams.get("forecast_days")).toBe("5");
++  });
++  it("adds the pollutant breakdown for City mode", () => {
++    const url = new URL(buildAirQualityUrl(35.8327, 50.9915, true));
++    expect(url.searchParams.get("current")).toContain("us_aqi_pm2_5");
++    expect(url.searchParams.get("hourly")).toContain("nitrogen_dioxide");
++  });
++});
++
++describe("AQI bands", () => {
++  it("follows the U.S. EPA categories", () => {
++    expect(aqiCategory(50).level).toBe("good");
++    expect(aqiCategory(51).level).toBe("moderate");
++    expect(aqiCategory(101).level).toBe("sensitive");
++    expect(aqiCategory(151).level).toBe("unhealthy");
++    expect(aqiCategory(201).level).toBe("very-unhealthy");
++    expect(aqiCategory(301).level).toBe("hazardous");
++  });
++});
++
++describe("air in the day score", () => {
++  it("leaves a hiking score alone when air is moderate", () => {
++    const [result] = applyAirToDays([day(90)], air(() => 80), "hiking");
++    expect(result.score).toBe(90);
++    expect(result.air?.aqi).toBe(80);
++    expect(result.risks).toHaveLength(0);
++  });
++
++  it("warns with a small penalty for hiking at AQI 101–150", () => {
++    const [result] = applyAirToDays([day(90)], air(() => 130), "hiking");
++    expect(result.score).toBe(84);
++    expect(result.label).toBe("Good");
++    expect(result.summary).toContain("weather alone would be excellent");
++    expect(result.risks[0]).toMatchObject({ id: "air-quality", level: "warning" });
++    expect(result.gear).toContain("N95/FFP2 mask");
++  });
++
++  it("never lets a hiking day read Good when air is unhealthy", () => {
++    const [result] = applyAirToDays([day(100)], air(() => 170), "hiking");
++    expect(result.score).toBeLessThan(70);
++    expect(result.risks[0].level).toBe("severe");
++    expect(result.summary).toContain("unhealthy");
++  });
++
++  it("is stricter in City mode than in outdoor modes", () => {
++    const [city] = applyAirToDays([day(95, "city")], air(() => 130), "city");
++    const [hike] = applyAirToDays([day(95)], air(() => 130), "hiking");
++    expect(city.score).toBeLessThan(hike.score);
++    expect(airImpact(170, "city")!.cap).toBeLessThan(airImpact(170, "hiking")!.cap);
++  });
++
++  it("says the reading is for the valley when a high point is set", () => {
++    const [result] = applyAirToDays([day(90)], air(() => 170), "hiking", { highPoint: 3200 });
++    expect(result.risks[0].detail).toContain("valley");
++  });
++
++  it("marks days beyond the air forecast as having no data and keeps their score", () => {
++    const later = { ...day(88), date: "2026-11-25" };
++    const [result] = applyAirToDays([later], air(() => 250), "hiking");
++    expect(result.air).toBeNull();
++    expect(result.score).toBe(88);
++  });
++
++  it("for today, ignores polluted hours that already passed", () => {
++    const morningSmog = air((i) => (i < 12 ? 220 : 60));
++    expect(airForDate(morningSmog, date)!.aqi).toBeGreaterThan(100);
++    expect(airForDate(morningSmog, date, `${date}T13:10`)!.aqi).toBe(60);
++  });
++});
++
++describe("air now", () => {
++  it("reports the level, the trend and the cleanest window", () => {
++    const now = buildAirNow(
++      air((i) => (i >= 14 && i <= 17 ? 60 : 160), { us_aqi: 160, pm2_5: 70, us_aqi_pm2_5: 160, us_aqi_ozone: 40, ozone: 50 }),
++      `${date}T09:00`
++    )!;
++    expect(now.category.level).toBe("unhealthy");
++    expect(now.cleanest).toMatchObject({ start: "14:00", end: "17:00", aqi: 60 });
++    expect(now.headline).toContain("Cleanest air 14:00–17:00");
++    expect(now.mainPollutant).toBe("PM2.5");
++    expect(now.hours).toHaveLength(24);
++  });
++
++  it("detects rising particles", () => {
++    const now = buildAirNow(air((i) => 60 + i * 12, { us_aqi: 90, pm2_5: 30 }), `${date}T09:00`)!;
++    expect(now.trend).toBe("rising");
++  });
++});
++
++describe("weather link", () => {
++  const forecast = (wind: number, rain: number): OpenMeteoResponse => ({
++    latitude: 0,
++    longitude: 0,
++    hourly: { time, wind_speed_10m: time.map(() => wind), precipitation: time.map(() => rain) }
++  });
++  it("explains build-up and clearing", () => {
++    expect(airOutlook(forecast(4, 0), `${date}T09:00`)).toContain("build up");
++    expect(airOutlook(forecast(4, 0.5), `${date}T09:00`)).toContain("Rain");
++    expect(airOutlook(forecast(25, 0), `${date}T09:00`)).toContain("wind");
++  });
++  it("aligns air series to the weather timeline for charts", () => {
++    const merged = mergeAirIntoForecast({ latitude: 0, longitude: 0, hourly: { time: [time[1], "2026-12-01T00:00"] } }, air((i) => i));
++    expect(merged.hourly!.us_aqi).toEqual([1, null]);
++  });
++});
++
++describe("City mode scoring", () => {
++  it("does not punish evening hours or call the day over after dark", () => {
++    const hourly = {
++      time: time.slice(0, 24),
++      temperature_2m: time.slice(0, 24).map(() => 16),
++      apparent_temperature: time.slice(0, 24).map(() => 16),
++      precipitation: time.slice(0, 24).map(() => 0),
++      precipitation_probability: time.slice(0, 24).map(() => 5),
++      weather_code: time.slice(0, 24).map(() => 1),
++      wind_gusts_10m: time.slice(0, 24).map(() => 12),
++      is_day: time.slice(0, 24).map((_, h) => (h >= 6 && h < 17 ? 1 : 0))
++    };
++    const forecast: OpenMeteoResponse = { latitude: 0, longitude: 0, hourly, daily: { time: [date] } };
++    const [city] = scoreForecast(forecast, "city", undefined, `${date}T18:30`);
++    const [hike] = scoreForecast(forecast, "hiking", undefined, `${date}T18:30`);
++    expect(hike.summary).toContain("Daylight is over");
++    expect(city.summary).not.toContain("Daylight is over");
++    expect(city.score).toBeGreaterThanOrEqual(80);
++  });
++});
+diff --git a/src/lib/airQuality.ts b/src/lib/airQuality.ts
+new file mode 100644
+index 0000000..e012b08
+--- /dev/null
++++ b/src/lib/airQuality.ts
+@@ -0,0 +1,338 @@
++import { scoreLabel } from "./scoringEngine";
++import type { ActivityMode, OpenMeteoResponse, RiskCard, RiskLevel, ScoredDay } from "./types";
++
++export const AIR_QUALITY_ENDPOINT = "https://air-quality-api.open-meteo.com/v1/air-quality";
++
++/** The CAMS global forecast reaches 5 days; later days have no air data. */
++export const AIR_FORECAST_DAYS = 5;
++
++const LIGHT = ["us_aqi", "pm2_5", "dust"];
++const POLLUTANTS = ["pm2_5", "pm10", "nitrogen_dioxide", "ozone", "sulphur_dioxide", "carbon_monoxide"] as const;
++const FULL = [
++  ...LIGHT,
++  "pm10",
++  "nitrogen_dioxide",
++  "ozone",
++  "sulphur_dioxide",
++  "carbon_monoxide",
++  "aerosol_optical_depth"
++];
++const FULL_CURRENT = [...FULL, ...POLLUTANTS.map((key) => `us_aqi_${key}`)];
++
++/**
++ * `full` adds the per-pollutant breakdown used by City mode. Other modes request three
++ * variables only, so the extra call stays small on a slow connection.
++ */
++export function buildAirQualityUrl(latitude: number, longitude: number, full = false): string {
++  const params = new URLSearchParams({
++    latitude: `${Math.round(latitude * 1e4) / 1e4}`,
++    longitude: `${Math.round(longitude * 1e4) / 1e4}`,
++    timezone: "auto", // the API defaults to GMT
++    forecast_days: `${AIR_FORECAST_DAYS}`,
++    hourly: (full ? FULL : LIGHT).join(","),
++    current: (full ? FULL_CURRENT : LIGHT).join(",")
++  });
++  return `${AIR_QUALITY_ENDPOINT}?${params.toString()}`;
++}
++
++export async function fetchAirQuality(url: string, signal?: AbortSignal): Promise<OpenMeteoResponse> {
++  const response = await fetch(url, { signal });
++  const data = (await response.json()) as OpenMeteoResponse;
++  if (!response.ok || data.error) throw new Error(data.reason || "Air quality request failed");
++  return data;
++}
++
++export type AqiLevel = "good" | "moderate" | "sensitive" | "unhealthy" | "very-unhealthy" | "hazardous";
++
++export interface AqiCategory {
++  level: AqiLevel;
++  label: string;
++  short: string;
++  advice: string;
++}
++
++/** U.S. EPA AQI bands, as documented by Open-Meteo. */
++export function aqiCategory(aqi: number): AqiCategory {
++  if (aqi <= 50) return { level: "good", label: "Good", short: "Good", advice: "Air is clean. No limits on outdoor activity." };
++  if (aqi <= 100)
++    return { level: "moderate", label: "Moderate", short: "Moderate", advice: "Fine for most people. Unusually sensitive people may notice it." };
++  if (aqi <= 150)
++    return {
++      level: "sensitive",
++      label: "Unhealthy for sensitive groups",
++      short: "Sensitive",
++      advice: "Children, older people and anyone with heart or lung trouble should cut back on hard outdoor effort."
++    };
++  if (aqi <= 200)
++    return { level: "unhealthy", label: "Unhealthy", short: "Unhealthy", advice: "Everyone should cut back on hard outdoor effort. A fitted N95/FFP2 mask helps." };
++  if (aqi <= 300)
++    return { level: "very-unhealthy", label: "Very unhealthy", short: "Very unhealthy", advice: "Avoid outdoor exercise. Keep windows closed and wear an N95/FFP2 mask outside." };
++  return { level: "hazardous", label: "Hazardous", short: "Hazardous", advice: "Stay indoors if you can. Any outdoor effort is a health risk." };
++}
++
++function num(value: unknown): number | null {
++  return typeof value === "number" && Number.isFinite(value) ? value : null;
++}
++
++function series(air: OpenMeteoResponse, key: string): Array<number | null> {
++  return (air.hourly?.[key] ?? []).map(num);
++}
++
++export interface DayAir {
++  /** Typical AQI over waking hours (06–22), from now onward for today. */
++  aqi: number;
++  peak: number;
++  category: AqiCategory;
++}
++
++export function airForDate(air: OpenMeteoResponse, date: string, now: string | null = null): DayAir | null {
++  const times = (air.hourly?.time ?? []) as string[];
++  const aqi = series(air, "us_aqi");
++  const nowHour = now && now.slice(0, 10) === date ? `${now.slice(0, 13)}:00` : null;
++  const pick = (waking: boolean) =>
++    times
++      .map((time, index) => {
++        if (!time.startsWith(date)) return null;
++        if (nowHour && time < nowHour) return null;
++        const hour = Number(time.slice(11, 13));
++        if (waking && (hour < 6 || hour > 22)) return null;
++        return aqi[index];
++      })
++      .filter((value): value is number => value !== null);
++  let values = pick(true);
++  if (!values.length) values = pick(false);
++  if (!values.length) return null;
++  const mean = Math.round(values.reduce((sum, value) => sum + value, 0) / values.length);
++  return { aqi: mean, peak: Math.round(Math.max(...values)), category: aqiCategory(mean) };
++}
++
++interface AirImpact {
++  level: RiskLevel;
++  penalty: number;
++  cap: number;
++}
++
++/**
++ * How much the day's air counts against the score.
++ * Outdoor modes: a visible warning with a modest penalty, strong only above AQI 150, because the
++ * model's coarse grid reads the valley and a trail can climb above the polluted layer.
++ * City mode: air is the main factor, so it bites earlier and harder.
++ */
++export function airImpact(aqi: number, activity: ActivityMode): AirImpact | null {
++  if (activity === "city") {
++    if (aqi > 300) return { level: "severe", penalty: 60, cap: 15 };
++    if (aqi > 200) return { level: "severe", penalty: 50, cap: 30 };
++    if (aqi > 150) return { level: "severe", penalty: 40, cap: 50 };
++    if (aqi > 100) return { level: "warning", penalty: 20, cap: 65 };
++    if (aqi > 50) return { level: "notice", penalty: 5, cap: 100 };
++    return null;
++  }
++  if (aqi > 300) return { level: "severe", penalty: 45, cap: 25 };
++  if (aqi > 200) return { level: "severe", penalty: 30, cap: 45 };
++  if (aqi > 150) return { level: "severe", penalty: 15, cap: 69 };
++  // A day with an air warning is never "Excellent" (85+).
++  if (aqi > 100) return { level: "warning", penalty: 5, cap: 84 };
++  return null;
++}
++
++const dayName = new Intl.DateTimeFormat("en", { weekday: "long", month: "short", day: "numeric" });
++
++function weekdayText(date: string): string {
++  const [year, month, day] = date.split("-").map(Number);
++  return dayName.format(new Date(year, month - 1, day));
++}
++
++export interface ApplyAirOptions {
++  now?: string | null;
++  /** Set when the user gave a high point: the reading is for the valley, not the summit. */
++  highPoint?: number | null;
++}
++
++/** Adds the air-quality risk, mask advice and score adjustment to already-scored days. */
++export function applyAirToDays(days: ScoredDay[], air: OpenMeteoResponse | null, activity: ActivityMode, options: ApplyAirOptions = {}): ScoredDay[] {
++  if (!air) return days;
++  return days.map((day) => {
++    const dayAir = airForDate(air, day.date, options.now ?? null);
++    if (!dayAir) return { ...day, air: null };
++    const summary = { aqi: dayAir.aqi, peak: dayAir.peak, label: dayAir.category.label };
++    const impact = airImpact(dayAir.aqi, activity);
++    if (!impact) {
++      const positives = dayAir.aqi <= 50 ? [...day.positiveFactors, "Clean air"] : day.positiveFactors;
++      return { ...day, air: summary, positiveFactors: positives };
++    }
++    const valleyNote =
++      options.highPoint && activity !== "city" ? " This reading is for the valley; air may be cleaner at your high point." : "";
++    const detail = `Air quality is ${dayAir.category.label.toLowerCase()} (AQI ${dayAir.aqi}, peak ${dayAir.peak}). ${dayAir.category.advice}${valleyNote}`;
++    const gear = dayAir.aqi > 100 ? ["N95/FFP2 mask"] : [];
++    const risk: RiskCard = { id: "air-quality", title: "Air quality", level: impact.level, detail, gear };
++    const score = Math.round(Math.max(0, Math.min(day.score - impact.penalty, impact.cap)));
++    const label = scoreLabel(score);
++    const severe = impact.level === "severe";
++    return {
++      ...day,
++      air: summary,
++      score,
++      label,
++      risks: severe ? [risk, ...day.risks] : [...day.risks, risk],
++      severeRisks: severe ? [detail, ...day.severeRisks] : day.severeRisks,
++      warnings: severe ? day.warnings : [...day.warnings, detail],
++      gear: [...new Set([...gear, ...day.gear])].slice(0, 10),
++      // If air changed the verdict, the weather-only sentence would contradict the new label.
++      summary:
++        label !== day.label
++          ? `${weekdayText(day.date)}: the weather alone would be ${day.label.toLowerCase()}, but air quality is ${dayAir.category.label.toLowerCase()} (AQI ${dayAir.aqi}).`
++          : severe
++            ? `${day.summary} Air quality is ${dayAir.category.label.toLowerCase()}.`
++            : day.summary
++    };
++  });
++}
++
++export interface AirHour {
++  time: string; // "HH:MM"
++  aqi: number | null;
++  level: AqiLevel | null;
++}
++
++export interface PollutantReading {
++  key: string;
++  label: string;
++  value: number | null;
++  unit: string;
++  aqi: number | null;
++}
++
++export interface AirNow {
++  aqi: number;
++  category: AqiCategory;
++  pm25: number | null;
++  /** Direction of hourly PM2.5 over the next 3 hours. The AQI itself is a 24 h average and reacts slowly. */
++  trend: "rising" | "falling" | "steady" | null;
++  headline: string;
++  hours: AirHour[];
++  cleanest: { start: string; end: string; aqi: number } | null;
++  dust: number | null;
++  haze: number | null;
++  pollutants: PollutantReading[];
++  mainPollutant: string | null;
++}
++
++const pollutantLabels: Record<string, string> = {
++  pm2_5: "PM2.5",
++  pm10: "PM10",
++  nitrogen_dioxide: "NO₂",
++  ozone: "Ozone",
++  sulphur_dioxide: "SO₂",
++  carbon_monoxide: "CO"
++};
++
++export function buildAirNow(air: OpenMeteoResponse, now: string | null, span = 24): AirNow | null {
++  const times = (air.hourly?.time ?? []) as string[];
++  const current = air.current ?? {};
++  const clock = (typeof current.time === "string" ? current.time : now)?.slice(0, 13);
++  if (!clock || !times.length) return null;
++  const start = times.findIndex((time) => time >= `${clock}:00`);
++  if (start < 0) return null;
++  const aqiSeries = series(air, "us_aqi");
++  const pmSeries = series(air, "pm2_5");
++  const aqi = num(current.us_aqi) ?? aqiSeries[start];
++  if (aqi === null) return null;
++
++  const hours: AirHour[] = Array.from({ length: Math.min(span, times.length - start) }, (_, offset) => {
++    const value = aqiSeries[start + offset];
++    return { time: times[start + offset].slice(11, 16), aqi: value === null ? null : Math.round(value), level: value === null ? null : aqiCategory(value).level };
++  });
++
++  const pmNow = num(current.pm2_5) ?? pmSeries[start];
++  const pmLater = pmSeries[Math.min(start + 3, pmSeries.length - 1)];
++  let trend: AirNow["trend"] = null;
++  if (pmNow !== null && pmLater !== null) {
++    const change = pmLater - pmNow;
++    const threshold = Math.max(3, pmNow * 0.15);
++    trend = change > threshold ? "rising" : change < -threshold ? "falling" : "steady";
++  }
++
++  // Cleanest 3-hour stretch in waking hours.
++  let cleanest: AirNow["cleanest"] = null;
++  for (let offset = 0; offset + 3 <= hours.length; offset += 1) {
++    const slice = hours.slice(offset, offset + 3);
++    const firstHour = Number(slice[0].time.slice(0, 2));
++    if (firstHour < 6 || firstHour > 20 || slice.some((hour) => hour.aqi === null)) continue;
++    const mean = Math.round(slice.reduce((sum, hour) => sum + (hour.aqi as number), 0) / 3);
++    if (!cleanest || mean < cleanest.aqi) {
++      const endHour = (Number(slice[2].time.slice(0, 2)) + 1) % 24;
++      cleanest = { start: slice[0].time, end: `${`${endHour}`.padStart(2, "0")}:00`, aqi: mean };
++    }
++  }
++
++  const category = aqiCategory(aqi);
++  const trendText = trend === "rising" ? ", getting worse" : trend === "falling" ? ", improving" : "";
++  const headline =
++    cleanest && aqi - cleanest.aqi >= 15
++      ? `${category.label}${trendText}. Cleanest air ${cleanest.start}–${cleanest.end} (AQI ${cleanest.aqi}).`
++      : `${category.label}${trendText}.`;
++
++  const units = air.current_units ?? air.hourly_units ?? {};
++  const pollutants: PollutantReading[] = POLLUTANTS.map((key) => ({
++    key,
++    label: pollutantLabels[key],
++    value: num(current[key]),
++    unit: units[key] ?? "μg/m³",
++    aqi: num(current[`us_aqi_${key}`])
++  })).filter((item) => item.value !== null);
++  const ranked = pollutants.filter((item) => item.aqi !== null).sort((a, b) => (b.aqi as number) - (a.aqi as number));
++
++  return {
++    aqi: Math.round(aqi),
++    category,
++    pm25: pmNow,
++    trend,
++    headline,
++    hours,
++    cleanest,
++    dust: num(current.dust),
++    haze: num(current.aerosol_optical_depth),
++    pollutants,
++    mainPollutant: ranked[0]?.label ?? null
++  };
++}
++
++/** Plain-language reason from the weather forecast: still, dry air lets pollution build; wind and rain clear it. */
++export function airOutlook(forecast: OpenMeteoResponse, now: string | null, span = 24): string | null {
++  const times = (forecast.hourly?.time ?? []) as string[];
++  if (!now) return null;
++  const start = times.findIndex((time) => time >= `${now.slice(0, 13)}:00`);
++  if (start < 0) return null;
++  const slice = (key: string) =>
++    (forecast.hourly?.[key] ?? [])
++      .slice(start, start + span)
++      .map(num)
++      .filter((value): value is number => value !== null);
++  const wind = slice("wind_speed_10m");
++  const rain = slice("precipitation");
++  if (!wind.length) return null;
++  const meanWind = wind.reduce((sum, value) => sum + value, 0) / wind.length;
++  const totalRain = rain.reduce((sum, value) => sum + value, 0);
++  if (totalRain >= 2) return "Rain in the next day should help wash particles out of the air.";
++  if (meanWind >= 18) return "Steady wind in the next day should help disperse pollution.";
++  if (meanWind < 8) return "Light wind and no rain in the next day: pollution is likely to build up.";
++  return "Moderate wind and no rain: expect little change from the weather.";
++}
++
++/** Copies air series onto the weather forecast's hourly timeline so the shared charts can plot them. */
++export function mergeAirIntoForecast(forecast: OpenMeteoResponse, air: OpenMeteoResponse | null): OpenMeteoResponse {
++  const times = (forecast.hourly?.time ?? []) as string[];
++  const airTimes = (air?.hourly?.time ?? []) as string[];
++  if (!air || !times.length || !airTimes.length) return forecast;
++  const index = new Map(airTimes.map((time, position) => [time, position]));
++  const hourly = { ...forecast.hourly };
++  ["us_aqi", "pm2_5"].forEach((key) => {
++    const values = air.hourly?.[key];
++    if (!values) return;
++    hourly[key] = times.map((time) => {
++      const position = index.get(time);
++      return position === undefined ? null : values[position] ?? null;
++    });
++  });
++  return { ...forecast, hourly, hourly_units: { ...forecast.hourly_units, us_aqi: "AQI", pm2_5: "μg/m³" } };
++}
+diff --git a/src/lib/chartAdapters.ts b/src/lib/chartAdapters.ts
+index 0eacd1f..a5ff25f 100644
+--- a/src/lib/chartAdapters.ts
++++ b/src/lib/chartAdapters.ts
+@@ -41,6 +41,7 @@ interface SeriesDefinition {
+ }
+ 
+ const groupDefinitions: Array<{ id: string; title: string; series: SeriesDefinition[] }> = [
++  { id: "air", title: "Air quality", series: [{ key: "us_aqi" }, { key: "pm2_5" }] },
+   { id: "temperature", title: "Temperature", series: [{ key: "temperature_2m" }, { key: "apparent_temperature" }] },
+   {
+     id: "rain",
+@@ -67,8 +68,19 @@ const groupDefinitions: Array<{ id: string; title: string; series: SeriesDefinit
+   { id: "uv", title: "UV index", series: [{ key: "uv_index" }] }
+ ];
+ 
++/** Air-quality series come from a second API and are not in the weather variable registry. */
++const extraLabels: Record<string, string> = { us_aqi: "US AQI", pm2_5: "PM2.5" };
++
+ function interpretationFor(key: string, value: number | null): string {
+   if (value === null) return "No value";
++  if (key === "us_aqi") {
++    if (value > 300) return "Hazardous";
++    if (value > 200) return "Very unhealthy";
++    if (value > 150) return "Unhealthy";
++    if (value > 100) return "Unhealthy for sensitive groups";
++    if (value > 50) return "Moderate";
++    return "Good";
++  }
+   if (key.includes("precipitation_probability")) {
+     if (value >= 70) return "Rain risk elevated";
+     if (value >= 40) return "Watch the sky";
+@@ -136,7 +148,7 @@ export function buildChartGroups(forecast: OpenMeteoResponse, selection: Variabl
+         }
+         series.push({
+           key,
+-          label: meta?.label || key,
++          label: meta?.label || extraLabels[key] || key,
+           unit,
+           scale: unit,
+           kind: definition.kind ?? "line",
+diff --git a/src/lib/scoringEngine.ts b/src/lib/scoringEngine.ts
+index 9fe5e12..0b609a5 100644
+--- a/src/lib/scoringEngine.ts
++++ b/src/lib/scoringEngine.ts
+@@ -7,6 +7,7 @@ const activityLabels: Record<ActivityMode, string> = {
+   trekking: "trekking",
+   camping: "camping",
+   fishing: "fishing",
++  city: "being out in the city",
+   custom: "outdoor planning"
+ };
+ 
+@@ -15,6 +16,7 @@ const baseGear: Record<ActivityMode, string[]> = {
+   trekking: ["Water", "offline map", "first-aid kit"],
+   camping: ["Headlamp", "warm layer", "water storage"],
+   fishing: ["Wind layer", "sun protection", "dry bag"],
++  city: [],
+   custom: ["Water", "weather-aware layers", "charged phone"]
+ };
+ 
+@@ -188,7 +190,7 @@ function hourSuitability(hour: HourPoint, activity: ActivityMode): number {
+   const wind = windThresholds(activity);
+   const comfort = tempComfort(activity);
+ 
+-  if (activity !== "camping" && isDay === 0) score -= 45;
++  if (activity !== "camping" && activity !== "city" && isDay === 0) score -= 45;
+   if (activity === "camping" && (hourOfDay < 13 || hourOfDay > 20)) score -= 15;
+   if (weatherCode !== null && thunderCodes.has(weatherCode)) score -= 80;
+   if (weatherCode !== null && fogCodes.has(weatherCode)) score -= 18;
+@@ -239,7 +241,7 @@ export function findBestTimeWindow(hours: HourPoint[], activity: ActivityMode):
+         activity === "camping" && hourPart(slice[0].time) >= 14 && hourPart(slice[0].time) <= 18 ? 8 : 0;
+       const fishingBonus =
+         activity === "fishing" && (hourPart(slice[0].time) <= 9 || hourPart(slice[slice.length - 1].time) >= 17) ? 6 : 0;
+-      const daylightPenalty = activity !== "camping" && daylightShare < 0.75 ? 20 : 0;
++      const daylightPenalty = activity !== "camping" && activity !== "city" && daylightShare < 0.75 ? 20 : 0;
+       const windowScore = clamp(average + setupBonus + fishingBonus - daylightPenalty);
+       if (!best || windowScore > best.score) {
+         const startLabel = formatTime(slice[0].time);
+@@ -249,7 +251,9 @@ export function findBestTimeWindow(hours: HourPoint[], activity: ActivityMode):
+             ? "Best setup window based on rain, wind, and daylight."
+             : activity === "fishing"
+               ? "Best calm daylight window, with preference for early or late hours."
+-              : "Best daylight window based on rain, gusts, temperature, and visibility.";
++              : activity === "city"
++                ? "Driest, most comfortable hours to be outside."
++                : "Best daylight window based on rain, gusts, temperature, and visibility.";
+         best = { start: startLabel, end: endLabel, reason, score: Math.round(windowScore) };
+       }
+     }
+@@ -294,6 +298,11 @@ function buildSummary(activity: ActivityMode, date: string, label: ScoreLabel, b
+ 
+ function relevantHours(hours: HourPoint[], activity: ActivityMode): HourPoint[] {
+   if (activity === "camping") return hours;
++  // City life runs into the evening: count 06:00–22:59 instead of daylight only.
++  if (activity === "city") {
++    const waking = hours.filter((hour) => hourPart(hour.time) >= 6 && hourPart(hour.time) <= 22);
++    return waking.length ? waking : hours;
++  }
+   const daylight = hours.filter((hour) => asNumber(hour.is_day) !== 0);
+   return daylight.length ? daylight : hours;
+ }
+@@ -311,7 +320,7 @@ function scoreDay(forecast: OpenMeteoResponse, activity: ActivityMode, date: str
+   const isToday = now !== null && datePart(now) === date;
+   const nowHour = now !== null ? `${now.slice(0, 13)}:00` : null;
+   const remaining = isToday && nowHour ? allHours.filter((hour) => hour.time >= nowHour) : allHours;
+-  const dayOver = isToday && activity !== "camping" && remaining.length > 0 && !remaining.some((hour) => asNumber(hour.is_day) === 1) && allHours.some((hour) => asNumber(hour.is_day) === 1);
++  const dayOver = isToday && activity !== "camping" && activity !== "city" && remaining.length > 0 && !remaining.some((hour) => asNumber(hour.is_day) === 1) && allHours.some((hour) => asNumber(hour.is_day) === 1);
+   // For today, judge only the hours still ahead; daily totals include hours that already passed.
+   const hours = isToday && remaining.length && !dayOver ? remaining : allHours;
+   const preferHourly = isToday && remaining.length > 0 && !dayOver;
+@@ -713,7 +722,7 @@ function scoreDay(forecast: OpenMeteoResponse, activity: ActivityMode, date: str
+     ? activityHours.reduce((sum, hour) => sum + hourSuitability(hour, activity), 0) / activityHours.length
+     : scoreRef.value;
+ 
+-  const bestWindow = dayOver ? null : findBestTimeWindow(hours, activity);
++  const bestWindow = dayOver ? null : findBestTimeWindow(activity === "city" ? relevantHours(hours, activity) : hours, activity);
+   // Only warn about hours the user would actually be out: daylight, except for camping.
+   const avoidWindow = dayOver ? null : findAvoidWindow(relevantHours(hours, activity), activity);
+   if (!bestWindow) scoreRef.value -= activity === "camping" ? 8 : 12;
+@@ -726,7 +735,7 @@ function scoreDay(forecast: OpenMeteoResponse, activity: ActivityMode, date: str
+   const summary = dayOver
+     ? `Daylight is over for today; check tomorrow for ${activityLabels[activity]}.`
+     : wetShare >= 0.5
+-      ? `${weekday(date)} is wet for ${activityLabels[activity]}: rain in ${wetHours} of ${activityHours.length} ${isToday ? "remaining " : ""}${activity === "camping" ? "" : "daylight "}hours${bestWindow ? `; driest window ${bestWindow.start}–${bestWindow.end}` : ""}.`
++      ? `${weekday(date)} is wet for ${activityLabels[activity]}: rain in ${wetHours} of ${activityHours.length} ${isToday ? "remaining " : ""}${activity === "camping" || activity === "city" ? "" : "daylight "}hours${bestWindow ? `; driest window ${bestWindow.start}–${bestWindow.end}` : ""}.`
+       : buildSummary(activity, date, label, bestWindow);
+   const topRisk = severeRisks[0] || warnings[0];
+   const details = topRisk
+diff --git a/src/lib/types.ts b/src/lib/types.ts
+index 3810948..7773c28 100644
+--- a/src/lib/types.ts
++++ b/src/lib/types.ts
+@@ -1,4 +1,4 @@
+-export type ActivityMode = "hiking" | "trekking" | "camping" | "fishing" | "custom";
++export type ActivityMode = "hiking" | "trekking" | "camping" | "fishing" | "city" | "custom";
+ 
+ export type VariableScope = "current" | "hourly" | "daily";
+ 
+@@ -116,6 +116,8 @@ export interface ScoredDay {
+   consideredHours?: number;
+   /** For today: scoring starts at this local time ("HH:MM"); earlier hours are ignored. */
+   fromTime?: string | null;
++  /** Air quality for the day (US AQI), or null when the 5-day air forecast doesn't reach this date. */
++  air?: { aqi: number; peak: number; label: string } | null;
+ }
+ 
+ export interface ForecastSummary {
+diff --git a/src/lib/weatherVariableRegistry.ts b/src/lib/weatherVariableRegistry.ts
+index 08e60a8..6de4606 100644
+--- a/src/lib/weatherVariableRegistry.ts
++++ b/src/lib/weatherVariableRegistry.ts
+@@ -1,10 +1,10 @@
+ import type { ActivityMode, VariableScope, VariableSelection, WeatherCategory, WeatherVariable } from "./types";
+ 
+-const allModes: ActivityMode[] = ["hiking", "trekking", "camping", "fishing", "custom"];
++const allModes: ActivityMode[] = ["hiking", "trekking", "camping", "fishing", "city", "custom"];
+ const trailModes: ActivityMode[] = ["hiking", "trekking", "custom"];
+ const campModes: ActivityMode[] = ["camping", "custom"];
+ const fishModes: ActivityMode[] = ["fishing", "custom"];
+-const allOutdoorModes: ActivityMode[] = ["hiking", "trekking", "camping", "fishing", "custom"];
++const allOutdoorModes: ActivityMode[] = ["hiking", "trekking", "camping", "fishing", "city", "custom"];
+ 
+ const hourly = (
+   key: string,
+diff --git a/src/styles/global.css b/src/styles/global.css
+index 7dcde97..a2991b8 100644
+--- a/src/styles/global.css
++++ b/src/styles/global.css
+@@ -33,6 +33,14 @@
+   --skeleton-b: #f7f9f1;
+   --focus: #15616d;
+   --chart-wet: rgba(21, 97, 109, 0.12);
++
++  /* US AQI bands: always shown with the number and a text label */
++  --aqi-good: var(--green-2);
++  --aqi-moderate: var(--gold);
++  --aqi-sensitive: var(--orange);
++  --aqi-unhealthy: var(--rose);
++  --aqi-very-unhealthy: #7b3fa0;
++  --aqi-hazardous: #7a1f2b;
+   --chart-night: rgba(19, 35, 29, 0.06);
+   --line-soft: rgba(31, 57, 48, 0.09);
+   --shadow-soft: 0 8px 30px rgba(17, 42, 33, 0.07);
+@@ -1915,6 +1923,156 @@ dd {
+   font-weight: 600;
+ }
+ 
++/* Air quality */
++.activity-grid {
++  grid-template-columns: repeat(3, minmax(0, 1fr));
++}
++
++.aqi-good { --aqi: var(--aqi-good); }
++.aqi-moderate { --aqi: var(--aqi-moderate); }
++.aqi-sensitive { --aqi: var(--aqi-sensitive); }
++.aqi-unhealthy { --aqi: var(--aqi-unhealthy); }
++.aqi-very-unhealthy { --aqi: var(--aqi-very-unhealthy); }
++.aqi-hazardous { --aqi: var(--aqi-hazardous); }
++
++.air-card {
++  display: grid;
++  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
++  gap: var(--space-3) var(--space-5);
++  align-items: end;
++  padding: var(--space-5);
++  border: 1px solid var(--line);
++  border-left: 4px solid var(--aqi, var(--line));
++  border-radius: var(--radius);
++  background: var(--surface);
++}
++
++.air-card h2 {
++  display: flex;
++  flex-wrap: wrap;
++  align-items: center;
++  gap: var(--space-2);
++  margin: var(--space-1) 0;
++  font-size: var(--text-xl);
++  font-variant-numeric: tabular-nums;
++}
++
++.air-label {
++  padding: 2px var(--space-2);
++  border: 2px solid var(--aqi, var(--line));
++  border-radius: 999px;
++  font-size: var(--text-sm);
++}
++
++.air-headline {
++  margin: 0;
++  font-weight: 650;
++}
++
++.air-details,
++.air-advice {
++  margin: var(--space-1) 0 0;
++  color: var(--muted);
++}
++
++.air-advice {
++  color: var(--ink);
++}
++
++.air-timeline {
++  display: grid;
++  grid-auto-flow: column;
++  grid-auto-columns: minmax(0, 1fr);
++  gap: 2px;
++  height: 84px;
++  margin: 0;
++  padding: 0;
++  list-style: none;
++}
++
++.air-timeline li {
++  display: grid;
++  grid-template-rows: 1fr 16px;
++  align-items: end;
++  min-width: 0;
++}
++
++.air-bar {
++  border-radius: 2px 2px 0 0;
++  background: var(--aqi, var(--surface-strong));
++}
++
++.air-hour {
++  color: var(--muted);
++  font-size: var(--text-xs);
++  font-variant-numeric: tabular-nums;
++  text-align: center;
++  white-space: nowrap;
++}
++
++.air-more {
++  grid-column: 1 / -1;
++  border-top: 1px solid var(--line);
++  padding-top: var(--space-2);
++}
++
++.air-more summary {
++  display: flex;
++  align-items: center;
++  min-height: var(--tap);
++  cursor: pointer;
++  color: var(--blue);
++  font-weight: 700;
++}
++
++.air-more p {
++  margin: var(--space-2) 0 0;
++  max-width: 75ch;
++}
++
++.air-more table {
++  width: 100%;
++  max-width: 420px;
++  border-collapse: collapse;
++  font-size: var(--text-sm);
++  font-variant-numeric: tabular-nums;
++}
++
++.air-more th,
++.air-more td {
++  padding: var(--space-1) var(--space-2);
++  text-align: right;
++}
++
++.air-more th:first-child {
++  text-align: left;
++}
++
++.air-more thead th {
++  border-bottom: 1px solid var(--line);
++  color: var(--muted);
++  font-weight: 600;
++}
++
++.daily-score .ds-air {
++  margin-top: 2px;
++  color: var(--danger-ink);
++  font-size: 0.625rem;
++  font-weight: 800;
++  white-space: nowrap;
++}
++
++@media (max-width: 760px) {
++  .air-card {
++    grid-template-columns: 1fr;
++    padding: var(--space-4);
++  }
++
++  .air-timeline {
++    height: 64px;
++  }
++}
++
+ /* Dark mode: follows the system setting (useful before dawn or at camp) */
+ @media (prefers-color-scheme: dark) {
+   :root {
+@@ -1946,6 +2104,8 @@ dd {
+     --skeleton-b: #26372f;
+     --focus: #8fd0da;
+     --chart-wet: rgba(108, 188, 200, 0.16);
++    --aqi-very-unhealthy: #b98ad6;
++    --aqi-hazardous: #d0707e;
+     --chart-night: rgba(0, 0, 0, 0.28);
+     --shadow: 0 16px 50px rgba(0, 0, 0, 0.45);
+     --shadow-soft: 0 8px 30px rgba(0, 0, 0, 0.3);
